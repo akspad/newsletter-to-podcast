@@ -10,10 +10,11 @@ import os
 import subprocess
 import tempfile
 import time
+import uuid
 from pathlib import Path
 from unicodedata import normalize
 
-from monitoring import IncompleteNarrationError
+from monitoring import IncompleteNarrationError, SpeechFailure, failure_reason
 
 # Microsoft Edge's free neural voices; list others with `edge-tts --list-voices`.
 VOICE = os.environ.get("TTS_VOICE", "en-US-AndrewNeural")
@@ -132,6 +133,57 @@ def duration(path, *, verify=False) -> float:
     return seconds
 
 
+# Pass the final allowlisted failure to the chunk splitter without changing the
+# public boolean contract of speak(). Scope it to one call, not the episode.
+_speech_result = ContextVar('speech_result', default=None)
+
+
+def speech_failure(error, step, identity=None, attempt=0):
+    from aiohttp import (ClientConnectionError, ClientConnectorCertificateError, ClientConnectorDNSError,
+                         ClientResponseError, ClientSSLError)
+    try:
+        from edge_tts.exceptions import (NoAudioReceived, SkewAdjustmentError,
+                                         UnexpectedResponse, UnknownResponse, WebSocketError)
+    except ImportError:
+        # Keep the original error classifiable even if Edge's optional import fails.
+        NoAudioReceived = SkewAdjustmentError = UnexpectedResponse = UnknownResponse = WebSocketError = ()
+
+    if type(error) is SpeechFailure:
+        return SpeechFailure(step, error.reason, identity=identity, attempt=attempt)
+
+    status = None
+    if isinstance(error, ClientResponseError):
+        status = error.status
+        reason = {401: 'authentication_failed', 403: 'permission_denied',
+                  429: 'rate_limited'}.get(status if type(status) is int else None)
+        if reason is None:
+            reason = 'service_unavailable' if type(status) is int and 500 <= status <= 599 else 'request_rejected'
+    elif isinstance(error, ClientConnectorDNSError):
+        reason = 'dns_error'
+    elif isinstance(error, (ClientConnectorCertificateError, ClientSSLError)):
+        reason = 'tls_error'
+    elif isinstance(error, ClientConnectionError) and not isinstance(error, TimeoutError):
+        reason = 'connection_error'
+    elif isinstance(error, NoAudioReceived):
+        reason = 'no_audio'
+    elif isinstance(error, UnknownResponse) or isinstance(error, UnexpectedResponse):
+        reason = 'invalid_provider_response'
+    elif isinstance(error, WebSocketError):
+        reason = 'websocket_error'
+    elif isinstance(error, SkewAdjustmentError):
+        reason = 'clock_skew_error'
+    elif step == 'configure' and isinstance(error, (ValueError, TypeError)):
+        reason = 'configuration_error'
+    else:
+        reason = failure_reason(error)
+    # Only classify known local tools, never render a command or its stderr.
+    if step == 'validate_clip' and isinstance(error, subprocess.SubprocessError):
+        command = getattr(error, 'cmd', None)
+        if type(command) in (tuple, list) and command and type(command[0]) is str:
+            step = {'ffprobe': 'probe_clip', 'ffmpeg': 'decode_clip'}.get(command[0], step)
+    return SpeechFailure(step, reason, identity=identity, attempt=attempt, http_status=status)
+
+
 def speak(text: str, path: Path, attempts=3) -> bool:
     import edge_tts
 
@@ -139,19 +191,24 @@ def speak(text: str, path: Path, attempts=3) -> bool:
     if not text.strip():
         raise ValueError("Cannot narrate empty text")
     # The Edge endpoint is unofficial and sometimes returns no audio for a request, so retry with backoff.
-    for n in range(min(attempts, 3)):
+    limit = min(attempts, 3)
+    speech_id = uuid.uuid4().hex
+    for n in range(limit):
         security.charge("tts_calls", 1)
         budget = _audio_budget.get()
         if budget is not None:
             budget.calls += 1
             if budget.calls > 240:
                 raise security.BudgetExceeded("Narration exceeds the TTS call limit")
+        step = 'configure'
         try:
             # --env-file is loaded after imports, so read voice options at call time.
             voice = os.environ.get("TTS_VOICE") or VOICE
             rate = os.environ.get("TTS_RATE") or RATE
             communication = edge_tts.Communicate(text, voice, rate=rate, boundary="SentenceBoundary")
+            step = 'stream'
             speech_end = asyncio.run(asyncio.wait_for(save_audio(communication, path, text), timeout=60))
+            step = 'validate_clip'
             if path.stat().st_size > 0:
                 seconds = duration(path, verify=True)
                 speed = max(0.1, 1 + int(rate.rstrip("%")) / 100)
@@ -160,13 +217,17 @@ def speak(text: str, path: Path, attempts=3) -> bool:
                 # requiring audio through the reported end of speech.
                 if math.isfinite(seconds) and seconds > 0 and seconds >= minimum and seconds + 0.25 >= speech_end:
                     return True
+            else:
+                raise SpeechFailure(step, 'no_audio')
             raise IncompleteNarrationError("The audio ends before the reported speech")
         except security.BudgetExceeded:
             raise
-        except IncompleteNarrationError:
-            print(f"TTS retry {n + 1} reason=incomplete_narration")
-        except Exception:
-            print(f"TTS retry {n + 1}")
+        except Exception as error:
+            diagnostic = speech_failure(error, step, speech_id, n + 1)
+            if (result := _speech_result.get()) is not None:
+                result[:] = [diagnostic]
+            outcome = 'retry' if n + 1 < limit else 'exhausted'
+            print(f"TTS retry {n + 1} {diagnostic.fields()} outcome={outcome}", flush=True)
         path.unlink(missing_ok=True)
         time.sleep(2 ** (n + 1))
     return False
@@ -201,7 +262,15 @@ def _speak_pieces(text: str, tmp: Path, name: str) -> list[Path]:
             pass
         if not reused:
             path.unlink(missing_ok=True)
-    if reused or (not split and speak(text, path)):
+    result = []
+    narrated = reused
+    if not reused and not split:
+        token = _speech_result.set(result)
+        try:
+            narrated = speak(text, path)
+        finally:
+            _speech_result.reset(token)
+    if narrated:
         budget = _audio_budget.get()
         if budget is not None:
             if reused:
@@ -215,11 +284,11 @@ def _speak_pieces(text: str, tmp: Path, name: str) -> list[Path]:
             cache.put(key, VERIFIED_AUDIO_PREFIX + path.read_bytes())
         return [path]
     if len(text) <= 200:
-        raise RuntimeError("TTS could not voice a passage; episode will be retried")
+        raise (result[0] if result else SpeechFailure('stream', 'attempts_exhausted')) from None
     try:
         left, right = divide_text(text)
     except RuntimeError:
-        raise RuntimeError("TTS could not voice a passage; episode will be retried") from None
+        raise (result[0] if result else SpeechFailure('split_passage', 'unsplittable_passage')) from None
     if cache:
         cache.put(key, b"split")
     return speak_pieces(left, tmp, name + "a") + speak_pieces(right, tmp, name + "b")
@@ -245,7 +314,7 @@ def _synthesize(script: str, out_path: Path, max_seconds: float | None) -> float
         for i, chunk in enumerate(pieces):
             parts += speak_pieces(chunk, Path(tmp), f"{i:03d}")
         if not parts:
-            raise RuntimeError("Edge TTS returned no audio")
+            raise SpeechFailure('stream', 'no_audio')
         return join_audio(parts, out_path, max_seconds)
 
 
@@ -259,9 +328,12 @@ def join_audio(parts, out_path, max_seconds=None):
         names = [str(p.resolve()).replace("'", "'\\''") for p in parts]
         listing.write_text("".join(f"file '{name}'\n" for name in names), encoding='utf-8')
         limit = ["-t", str(max(0.01, max_seconds - 0.08))] if max_seconds else []
-        subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-f", "concat", "-safe", "0", "-i", str(listing),
-                        *limit, "-af", "loudnorm=I=-16:TP=-1.5:LRA=11", "-ar", "44100", "-ac", "1", "-b:a", "64k",
-                        str(out_path)], check=True, timeout=180)
+        try:
+            subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-f", "concat", "-safe", "0", "-i", str(listing),
+                            *limit, "-af", "loudnorm=I=-16:TP=-1.5:LRA=11", "-ar", "44100", "-ac", "1", "-b:a", "64k",
+                            str(out_path)], check=True, timeout=180, stderr=subprocess.DEVNULL)
+        except (OSError, subprocess.SubprocessError) as error:
+            raise speech_failure(error, 'join_audio') from None
     try:
         seconds = duration(out_path, verify=True)
         if not math.isfinite(seconds) or seconds > security.MAX_AUDIO_SECONDS or out_path.stat().st_size > security.MAX_AUDIO_BYTES:
@@ -321,7 +393,7 @@ def pack_clips(clips, capacity):
     groups, current, seconds = [], [], 0.0
     for clip in clips:
         if clip[2] > capacity:
-            raise RuntimeError("A spoken passage exceeds the available part duration")
+            raise SpeechFailure('pack_parts', 'duration_limit')
         if current and seconds + clip[2] > capacity:
             groups.append(current)
             current, seconds = [], 0.0
@@ -370,7 +442,7 @@ def synthesize_full(script: str, out_path: Path, max_seconds: float | None, intr
             for _ in range(8):
                 capacity = max_seconds - reserve
                 if capacity <= 0:
-                    raise RuntimeError("Episode duration limit cannot fit the spoken introduction and part number")
+                    raise SpeechFailure('pack_parts', 'duration_limit')
                 pending, fitted = list(reversed(clips)), []
                 while pending:
                     clip = pending.pop()
@@ -394,7 +466,7 @@ def synthesize_full(script: str, out_path: Path, max_seconds: float | None, intr
                     continue
                 break
             else:
-                raise RuntimeError("Could not fit numbered narration within the episode duration limit")
+                raise SpeechFailure('pack_parts', 'duration_limit')
 
             total_seconds = total_bytes = 0
             for index, group in enumerate(groups, 1):
@@ -402,7 +474,7 @@ def synthesize_full(script: str, out_path: Path, max_seconds: float | None, intr
                 outputs.append(part)
                 seconds = join_audio([headings[index, count][1], *(c[1] for c in group)], part)
                 if seconds > max_seconds:
-                    raise RuntimeError("Encoded audio exceeds MAX_EPISODE_MINUTES")
+                    raise SpeechFailure('pack_parts', 'duration_limit')
                 total_seconds += seconds
                 total_bytes += part.stat().st_size
                 if total_seconds > security.MAX_AUDIO_SECONDS or total_bytes > security.MAX_AUDIO_BYTES:

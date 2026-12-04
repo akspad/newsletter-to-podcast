@@ -31,6 +31,39 @@ class IncompleteNarrationError(RuntimeError):
     """A speech stream or assembled file omitted expected narration."""
 
 
+SPEECH_STEPS = frozenset({'configure', 'stream', 'validate_clip', 'split_passage',
+    'join_audio', 'probe_clip', 'decode_clip', 'pack_parts'})
+SPEECH_REASONS = frozenset({'timeout', 'connection_error', 'dns_error', 'tls_error',
+    'no_audio', 'invalid_provider_response', 'websocket_error', 'clock_skew_error',
+    'rate_limited', 'authentication_failed', 'permission_denied', 'service_unavailable',
+    'request_rejected', 'configuration_error', 'incomplete_narration',
+    'missing_file', 'io_error', 'subprocess_error', 'invalid_value', 'runtime_error',
+    'unexpected_error', 'unsplittable_passage', 'duration_limit', 'attempts_exhausted'})
+
+
+class SpeechFailure(RuntimeError):
+    """Speech failure carrying only allowlisted diagnostic metadata."""
+    def __init__(self, step, reason, *, identity=None, attempt=0, http_status=None):
+        super().__init__('Could not fit the spoken introduction or narration within the part duration'
+                         if step == 'pack_parts' else 'TTS could not voice a passage; episode will be retried')
+        self.step = step
+        self.reason = reason
+        self.identity = identity
+        self.attempt = attempt
+        self.http_status = http_status
+
+    def fields(self):
+        step = self.step if type(self.step) is str and self.step in SPEECH_STEPS else 'stream'
+        reason = (self.reason if type(self.reason) is str and self.reason in SPEECH_REASONS
+                  else 'unexpected_error')
+        identity = (f' speech_id={self.identity}' if type(self.identity) is str
+                    and re.fullmatch(r'[0-9a-f]{32}', self.identity) else '')
+        attempt = f' attempt={self.attempt}' if type(self.attempt) is int and 1 <= self.attempt <= 3 else ''
+        status = (f' http_status={self.http_status}' if type(self.http_status) is int
+                  and 100 <= self.http_status <= 599 else '')
+        return f'reason={reason} step={step}{identity}{attempt}{status}'
+
+
 def failure_reason(error):
     """Return only fixed codes, never provider messages or exception class names."""
     categories = ((TimeoutError, 'timeout'), (subprocess.TimeoutExpired, 'timeout'),
@@ -106,6 +139,8 @@ class EpisodeDiagnostic:
         stage = self.stage if type(self.stage) is str and self.stage in EPISODE_STAGES else 'unknown'
         if stage == 'summary' and type(self.summary) is SummaryDiagnostic:
             return f'stage={stage} {self.summary.fields()}'
+        if stage == 'speech' and type(error) is SpeechFailure:
+            return f'stage=speech {error.fields()}'
         if stage == 'extract':
             step = (self.extraction_step if type(self.extraction_step) is str and
                     self.extraction_step in EXTRACTION_STEPS else 'load_article')
