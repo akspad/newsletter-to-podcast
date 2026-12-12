@@ -6,8 +6,8 @@ from article_scope import BODY_SELECTORS, DATE, FOOTNOTE_NAV, STRONG_TOWNS_HOSTS
 from imported_content import (
     COLOSSAL_HOSTS, GUARDIAN_HOSTS, HARVARD_HOSTS, OUTSIDE_HOSTS, QUILLETTE_HOSTS, WYOFILE_HOSTS, clean_jstor_pull_quotes,
     clean_nasa_carousel_captions, remove_bgs_related_news, remove_bgs_topic_links, remove_eff_embed_notice,
-    remove_earthsky_calendar_promo, remove_jstor_recommendations, remove_loc_subscription,
-    remove_openculture_endmatter, remove_outside_newsletter, remove_pluralistic_footer,
+    remove_earthsky_promotions, remove_jstor_widgets, remove_loc_subscription,
+    remove_nasa_guide_controls, remove_openculture_endmatter, remove_outside_newsletter, remove_pluralistic_footer,
     remove_press_contacts, remove_quillette_bookmarks, remove_webb_download_intro, universal_hub_writer,
     wyofile_feature,
 )
@@ -219,7 +219,7 @@ def clean_tree(root, title, author, url=''):
     if identity and identity[1] == 'daily.jstor.org':
         for body in root.select('article > .entry-content'):
             clean_jstor_pull_quotes(body)
-            remove_jstor_recommendations(body)
+            remove_jstor_widgets(body)
     if identity and identity[1] in {'longreads.com', 'www.longreads.com'}:
         for body in root.select('article > .entry-content'):
             for gate in body.select(':scope > .newspack-content-gate__gate.newspack-content-gate__inline-gate'):
@@ -282,6 +282,55 @@ def clean_tree(root, title, author, url=''):
             label = node.get_text(strip=True).split(', ', 1)[-1]
             if node.get('id') == 'PreviousNext' or DATE.fullmatch(label):
                 node.decompose()
+    if identity and identity[1] == 'www.statnews.com':
+        for label in root.select('.entry-content > .ad-in-article > p.ad-label'):
+            if heading_text(label) == 'Advertisement':
+                label.decompose()
+        # Keep the access notice. The pricing table is not article text.
+        for offer in root.select('.entry-content > .restricted-content-breaker:has(.restricted-content-breaker-cards)'):
+            notice = offer.find_next_sibling()
+            if (notice and 'restricted-message-breaker' in notice.get('class', [])
+                    and notice.select_one('.restricted-content-message > p.restricted-content-text')):
+                for link in notice.select('a.restricted-button[data-stat-paywall-cta], a.restricted-content-log-in'):
+                    if link.get_text(strip=True) in {'Subscribe', 'Log In'}:
+                        link.decompose()
+                offer.decompose()
+    if identity and identity[1] in {'www.thepublicdiscourse.com', 'thepublicdiscourse.com'}:
+        for widget in root.select('.elementor-widget-theme-post-content > .elementor-widget-container '
+                                  '> .elementor[data-elementor-post-type="elementor_library"]'):
+            button = widget.select_one('a.elementor-button[href^="#elementor-action"]')
+            if (button and heading_text(button) == 'Subscribe' and widget.h2
+                    and heading_text(widget.h2) == 'Start your day with Public Discourse'
+                    and not widget.find(['p', 'blockquote'])):
+                widget.decompose()
+    if identity and identity[1] == 'grist.org':
+        for image in root.select('article .article-body > figure.wp-block-ups-image'):
+            caption = image.select_one(':scope > .wp-block-ups-image-inner:has(img) > figcaption')
+            if caption and editorial(caption):
+                caption.name = 'p'
+                image.insert_before(caption.extract())
+    if identity and identity[1] in {'biographic.com', 'www.biographic.com'}:
+        for popup in root.select('article > .entry-content > .cp-popup-container:has(.cpro-form-container)'):
+            popup.decompose()
+    if identity and identity[1] in {'noemamag.com', 'www.noemamag.com'}:
+        for video in root.select('.entry-content > figure.wp-block-video:has(video[src])'):
+            caption = video.select_one(':scope > figcaption.wp-element-caption')
+            if caption and editorial(caption):
+                caption.name = 'p'
+                video.insert_before(caption.extract())
+        for caption in root.select('.entry-content > .content-image:has(img) '
+                                   '.content-image__main-caption > figcaption.wp-caption-text'):
+            if editorial(caption):
+                caption.name = 'div'
+        for widget in root.select('.entry-content > .eos-subscribe-push, .entry-content > p > .eos-subscribe-push'):
+            link = widget.select_one(':scope > a[href]')
+            if (link and url_identity(link['href']) == url_identity('https://shop.noemamag.com/')
+                    and heading_text(widget) == heading_text(link)):
+                widget.decompose()
+    if identity and identity[1] == 'yaleclimateconnections.org':
+        for widget in root.select('.entry-content > section.below-content.widget.republication_tracker_tool'):
+            if widget.select_one('button.republication-tracker-tool-button') and widget.select_one('.message'):
+                widget.decompose()
     if identity and identity[1] in {'atlasobscura.com', 'www.atlasobscura.com'} and identity[2].startswith('/articles/'):
         for link in root.select('section#article-body.ArticleBody > h3.article-second-subheading-pre-rd > a[href]'):
             if editorial(link):
@@ -416,7 +465,7 @@ def clean_tree(root, title, author, url=''):
             breadcrumbs.decompose()
     if identity and identity[1] == 'earthsky.org':
         for body in root.select('.post-rich-text'):
-            remove_earthsky_calendar_promo(body)
+            remove_earthsky_promotions(body)
         for widget in root.select('.post-rich-text > .ns-buttons.ns-inline-below'):
             if widget.select_one('.ns-buttons-wrapper a[aria-label^="Share on "]'):
                 widget.decompose()
@@ -601,7 +650,7 @@ def clean_tree(root, title, author, url=''):
             if cover and editorial(cover) and editorial(body):
                 cover.name = 'div' if cover.find('p') else 'p'
                 body.insert(0, cover.extract())
-    if identity and identity[1] in {'bbc.com', 'www.bbc.com', 'bbc.co.uk', 'www.bbc.co.uk'} and identity[2].startswith('/news/'):
+    if identity and identity[1] in {'bbc.com', 'www.bbc.com', 'bbc.co.uk', 'www.bbc.co.uk'} and identity[2].startswith(('/news/', '/weather/articles/')):
         for image in root.select('main article [data-testid="image"] > figure:has(img)'):
             caption = image.find('figcaption', recursive=False)
             if caption and editorial(caption):
@@ -642,6 +691,8 @@ def clean_tree(root, title, author, url=''):
         for body in root.select('article > .entry-content'):
             remove_pluralistic_footer(body)
     if identity and identity[1] in {'www.nasa.gov', 'nasa.gov', 'science.nasa.gov'}:
+        for body in root.select('article .usa-article-content > .entry-content'):
+            remove_nasa_guide_controls(body, url, title)
         for carousel in root.select('.entry-content > .wp-block-nasa-blocks-image-carousel'):
             for caption in clean_nasa_carousel_captions(carousel):
                 caption.name = 'div' if caption.find(['p', 'div']) else 'p'
@@ -674,6 +725,15 @@ def clean_tree(root, title, author, url=''):
                 caption.name = 'p'
                 bodies[0].insert(index, caption.extract())
     if identity and identity[1] in {'propublica.org', 'www.propublica.org'}:
+        for note in root.select('article > .article-body > .entry-content > aside.wp-block-propublica-aside'):
+            if (note.select_one(':scope > p.wp-block-paragraph') and not note.find(['form', 'nav', 'article'])
+                    and not explicitly_hidden(note)):
+                note.name = 'div'
+        for gallery in root.select('article > .article-body > .entry-content > figure.wp-block-gallery'):
+            for caption in gallery.select(':scope > .p-gallery__row > figure.wp-block-image:has(img) > figcaption.attribution'):
+                if editorial(caption):
+                    caption.name = 'p'
+                    gallery.insert_before(caption.extract())
         for body in root.select('article > .article-body > .entry-content'):
             cover = body.parent.parent.select_one(
                 ':scope > .entry-header .p-opener__art-wrapper > figure:has(img) > figcaption.p-attribution')
@@ -909,6 +969,15 @@ def clean_tree(root, title, author, url=''):
         'experimental-history.com': '.available-content .body.markup .captioned-image-container > figure > figcaption.image-caption',
         'www.asimov.press': '.available-content .body.markup .captioned-image-container > figure > figcaption.image-caption',
         'asimov.press': '.available-content .body.markup .captioned-image-container > figure > figcaption.image-caption',
+        **dict.fromkeys({'biographic.com', 'www.biographic.com', 'eos.org', 'yaleclimateconnections.org'},
+                        'article > .entry-content > figure.wp-block-image > figcaption.wp-element-caption, '
+                        'article > .entry-content > .wp-block-image > figure > figcaption.wp-element-caption, '
+                        'article > .entry-content > .wp-block-columns > .wp-block-column '
+                        '> figure.wp-block-image > figcaption.wp-element-caption'),
+        **dict.fromkeys({'www.atlasobscura.com', 'atlasobscura.com'},
+                        'section#article-body.ArticleBody > figure.contains-caption > figcaption.structured-caption'),
+        **dict.fromkeys({'www.sciencenews.org', 'www.snexplores.org'},
+                        'article .rich-text > figure.wp-block-image > figcaption.wp-element-caption'),
         'earthsky.org': ('.post-rich-text > figure.wp-block-image > figcaption.wp-element-caption, '
                          '.post-rich-text > div.wp-block-image > figure > figcaption.wp-element-caption'),
         'www.futilitycloset.com': '.entry-content > figure.wp-caption > figcaption.wp-caption-text',
@@ -929,6 +998,13 @@ def clean_tree(root, title, author, url=''):
         for caption in root.select(caption_selectors[identity[1]]):
             if editorial(caption) and caption.parent.find('img'):
                 figure = caption.parent
+                if identity[1] == 'earthsky.org':
+                    for nested in caption.select(':scope > figcaption.wp-element-caption'):
+                        nested.unwrap()
+                if identity[1] in {'www.sciencenews.org', 'www.snexplores.org'}:
+                    for line in caption.select(':scope > span.caption'):
+                        line.name = 'p'
+                        line['class'].remove('caption')
                 caption.name = 'div' if caption.find('p') else 'p'
                 if 'caption' in caption.get('class', []):
                     caption['class'].remove('caption')
@@ -1165,13 +1241,14 @@ def extract_text(soup, title='', author='', url=''):
         trusted_short_body = (canonical is not None and url_identity(canonical['href'], url) == identity
                               and len(headlines) == 1 and editorial(headlines[0])
                               and heading_matches(heading_text(headlines[0]), title))
-    if identity and identity[1] in {'longreads.com', 'www.longreads.com'} | WYOFILE_HOSTS:
+    if identity and identity[1] in {'longreads.com', 'www.longreads.com', 'yaleclimateconnections.org'} | WYOFILE_HOSTS:
         # Strip the Newspack list while its cards still identify the heading.
         for listing in scope.select('.entry-content .wp-block-newspack-blocks-homepage-articles.wpnbha '
                                     '> div:has(> h2.article-section-title):has(> article.type-post)'):
-            if identity[1] in WYOFILE_HOSTS:
+            if identity[1] in WYOFILE_HOSTS or identity[1] == 'yaleclimateconnections.org':
                 heading = listing.select_one(':scope > h2.article-section-title')
-                if heading.get_text(' ', strip=True).casefold() != 'related':
+                label = 'related' if identity[1] in WYOFILE_HOSTS else 'more like this'
+                if heading.get_text(' ', strip=True).casefold() != label:
                     continue
             if (not listing.find_parent(['blockquote', 'pre', 'code'])
                     and all(match('h2.article-section-title, article.type-post', child)
@@ -1249,6 +1326,11 @@ def extract_text(soup, title='', author='', url=''):
             candidates = [scope]
         elif identity[1] in {'aeon.co', 'www.aeon.co'} and identity[2].startswith('/videos/'):
             body_selector = '.article-content'
+        elif (identity[1] in {'www.sciencenews.org', 'www.snexplores.org'} and identity[2].startswith('/article/')
+              and scope.name == 'article'):
+            body_selector = '.rich-text.rich-text--with-sidebar:has(> p.wp-block-paragraph)'
+        elif identity[1] in {'www.atlasobscura.com', 'atlasobscura.com'} and identity[2].startswith('/articles/'):
+            body_selector = 'section#article-body.ArticleBody'
         elif identity[1] == 'earthsky.org':
             body_selector = '.post-body > .post > .post-rich-text'
         elif identity[1] in {'postgresql.org', 'www.postgresql.org'} and identity[2].startswith('/about/news/'):

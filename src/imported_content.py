@@ -49,15 +49,62 @@ def remove_eff_embed_notice(root, url):
             notice.decompose()
 
 
-def remove_earthsky_calendar_promo(root):
+def remove_earthsky_promotions(root):
     calendar = url_identity('https://earthskystore.org/collections/frontpage/products/earthsky-lunar-calendar')
     for paragraph in root.find_all('p', class_='wp-block-paragraph', recursive=False):
+        for link in paragraph.select('a[href]'):
+            if (url_identity(link['href']) == url_identity('https://helpsupportearthsky.org/')
+                    and ('Donate to EarthSky' in heading_text(link)
+                         or re.fullmatch(r'Help keep EarthSky going in its .+ Fundraiser campaign[.]', heading_text(link)))):
+                link.decompose()
         links = paragraph.find_all('a', recursive=False, href=True)
-        if (len(links) == 1 and url_identity(links[0]['href']) == calendar
-                and heading_text(paragraph) == heading_text(links[0])
-                and re.fullmatch(r'Discover the beauty of the moon all year long! The \d{4} EarthSky Lunar Calendar is here\. Get yours now!',
-                                 heading_text(paragraph))):
+        if (len(links) == 1 and (target := url_identity(links[0]['href'])) and target[1] == 'earthsky.org'
+                and heading_text(links[0]).startswith('Read more: ') and heading_text(paragraph) == heading_text(links[0])):
             paragraph.decompose()
+        elif (len(links) == 1 and url_identity(links[0]['href']) == calendar
+              and heading_text(paragraph) == heading_text(links[0])
+              and re.fullmatch(r'Discover the beauty of the moon all year long! The \d{4} EarthSky Lunar Calendar is here\. Get yours now!',
+                               heading_text(paragraph))):
+            paragraph.decompose()
+
+
+def remove_nasa_guide_controls(body, url, title):
+    identity = url_identity(url)
+    if (not identity or identity[1] not in {'www.nasa.gov', 'nasa.gov'}
+            or not identity[2].startswith('/aeronautics/aeronautics-stem/bga/')):
+        return
+    # These guide pages put navigation in the article itself, including in RSS.
+    for widget in body.find_all('div', recursive=False):
+        classes = widget.get('class', [])
+        if ('wp-block-nasa-blocks-social-media-links' in classes and not widget.find('p')
+                and widget.select_one('a[aria-label^="Go to @NASA"][href]')):
+            widget.decompose()
+        elif ('wp-block-nasa-blocks-related-articles' in classes and not widget.find('p')
+              and widget.select_one('section.hds-related-articles h3') and widget.h2
+              and heading_text(widget.h2) == 'Explore More'):
+            widget.decompose()
+        elif ('wp-block-nasa-blocks-topic-cards' in classes and widget.h2
+              and heading_text(widget.h2) == 'Discover More Topics From NASA'
+              and widget.select_one('a.topic-card[href]')
+              and all(p.find_parent('a', class_='topic-card') for p in widget.find_all('p'))):
+            widget.decompose()
+    top = body.find('p', id='top', class_='wp-block-paragraph', recursive=False)
+    if (not top or not top.a or heading_text(top) != heading_text(top.a)
+            or heading_text(top) != 'BEGINNER’S GUIDE TO AERONAUTICS'):
+        return
+    top.decompose()
+    for paragraph in body.find_all('p', class_='wp-block-paragraph', recursive=False):
+        if (paragraph.a and paragraph.a.get('href') == '#top'
+                and heading_text(paragraph) == heading_text(paragraph.a) == 'Return to Top'):
+            guide = paragraph.find_previous_sibling()
+            if (guide and 'wp-block-nasa-blocks-related-link' in guide.get('class', [])
+                    and guide.select_one('a.button-primary[href]') and heading_text(guide).startswith('Guide to ')
+                    and heading_text(guide) == heading_text(guide.a)):
+                guide.decompose()
+            paragraph.decompose()
+    first = body.find(['h2', 'h4'], recursive=False)
+    if first and title and heading_text(first) == title and 'wp-block-heading' in first.get('class', []):
+        first.decompose()
 
 
 def clean_nasa_carousel_captions(carousel):
@@ -347,12 +394,22 @@ def open_culture_writer(body, url):
     if last and editorial(last) and not last.find_parent(['blockquote', 'pre', 'code']):
         credit = last.find('em', recursive=False)
         text = ' '.join(speech_text(last.get_text()).split())
-        if credit and text == ' '.join(speech_text(credit.get_text()).split()) == 'Ted Mills is a freelance writer on the arts.':
-            return 'Ted Mills'
+        signature = ''.join(em.get_text() for em in last.find_all('em', recursive=False))
+        if credit and text == ' '.join(speech_text(signature).split()):
+            # Only use a known, terminal, fully emphasized writer signature.
+            return {
+                'Ted Mills is a freelance writer on the arts.': 'Ted Mills',
+                'Josh Jones is a writer and musician based in Durham, NC.': 'Josh Jones',
+                'Ayun Halliday is an author and the Chief Primatologist in NYC.': 'Ayun Halliday',
+            }.get(text, '')
     return ''
 
 
-def remove_jstor_recommendations(root):
+def remove_jstor_widgets(root):
+    for widget in root.find_all('div', class_='daily_email_signup', recursive=False):
+        if ('weekly-digest' in widget.get('class', []) and widget.h4 and heading_text(widget.h4) == 'Weekly Newsletter'
+                and widget.select_one('.gform_wrapper form') and widget.select_one('.gform_required_legend')):
+            widget.decompose()
     for recommendations in root.select('.daily-explore.story-list.more-to-explore'):
         heading = recommendations.select_one(':scope > h2.story-list-header')
         if (heading and heading_text(heading) == 'More to Explore'
@@ -437,6 +494,8 @@ def remove_openculture_endmatter(body, url):
 
 def remove_loc_subscription(body):
     paragraph = next((node for node in reversed(body.contents) if str(node).strip()), None)
+    if getattr(paragraph, 'name', None) == 'div' and 'et_pb_text' in paragraph.get('class', []):
+        paragraph = paragraph.select_one(':scope > .et_pb_text_inner > p:last-child')
     if getattr(paragraph, 'name', None) == 'p':
         links = paragraph.find_all('a', recursive=False, href=True)
         value = ' '.join(paragraph.get_text().split()).replace('— ', '—')
@@ -458,6 +517,48 @@ def remove_pluralistic_footer(body):
                 and any(node.select_one('a[href="https://pluralistic.net/plura-list"]') for node in tail)):
             for node in (divider, heading, *tail):
                 node.decompose()
+
+
+def remove_feed_footer(root, url, title, identity):
+    """Remove terminal publisher controls verified against the current entry."""
+    host = identity[1]
+    if host not in {'www.quantamagazine.org', 'www.statnews.com', 'grist.org', 'www.johndcook.com', 'kottke.org'}:
+        return
+    nodes = [n for n in root.contents if n.name or str(n).strip()]
+    if len(nodes) < 2:
+        return
+    last = nodes[-1]
+    if host == 'www.johndcook.com' and identity[2].startswith('/blog/') and len(nodes) >= 6:
+        # This WordPress template emits the two-link credit without a <p>.
+        start, article, middle, home, stop = nodes[-5:]
+        if (str(start).strip() == 'The post' and str(middle).strip() == 'first appeared on' and str(stop).strip() == '.'
+                and article.name == home.name == 'a' and title and heading_text(article) == title
+                and url_identity(article.get('href'), url) == identity and heading_text(home) == 'John D. Cook'
+                and url_identity(home.get('href'), url) == url_identity('/blog', url)):
+            for node in nodes[-5:]:
+                node.extract()
+        return
+    if last.name != 'p' or last.find(['blockquote', 'pre', 'code']):
+        return
+    links = last.select('a[href]')
+    labels = {'www.quantamagazine.org': 'Source', 'www.statnews.com': 'Read the rest…'}
+    if host in labels and len(links) == 1:
+        link = links[0]
+        if (heading_text(last) == heading_text(link) and heading_text(link) == labels[host]
+                and url_identity(link['href'], url) == identity):
+            last.decompose()
+    elif host == 'grist.org' and 'grist-story-credit' in last.get('class', []) and len(links) == 2:
+        home, article = links
+        if (url_identity(home['href'], url) == url_identity('/', url) and heading_text(home) == 'Grist'
+                and url_identity(article['href'], url) == identity and title and heading_text(article) == title
+                and re.fullmatch('This story was originally published by Grist with the headline ' + re.escape(title)
+                                 + r' on [A-Za-z]+ \d{1,2}, \d{4}[.]', heading_text(last))):
+            last.decompose()
+    elif host == 'kottke.org' and links and last.strong and heading_text(last.strong) == 'Tags:':
+        if (all((target := url_identity(link['href'], url)) and target[1] == host
+                and target[2].startswith('/tag/') for link in links)
+                and heading_text(last) == 'Tags: ' + ' · '.join(heading_text(link) for link in links)):
+            last.decompose()
 
 
 def clean_imported_widgets(root, url, title=''):
@@ -516,6 +617,16 @@ def clean_imported_widgets(root, url, title=''):
                     seen.add(value)
 
     identity = url_identity(url)
+    if identity:
+        remove_feed_footer(root, url, title, identity)
+    if identity and identity[1] == 'grist.org':
+        for card in root.select('.wp-block-in-article-recirc > article.in-article-recirc'):
+            label = card.select_one(':scope > .in-article-recirc__label')
+            link = card.select_one('.in-article-recirc__title-link[href]')
+            if (card.parent.parent is root and label and heading_text(label) == 'Read Next'
+                    and link and (target := url_identity(link['href'], url)) and target[1] == identity[1]
+                    and target != identity and not card.find('p')):
+                card.decompose()
     if identity and identity[1] in {'universalhub.com', 'www.universalhub.com'}:
         opening, _ = universal_hub_writer(root, url)
         if opening:
@@ -528,7 +639,7 @@ def clean_imported_widgets(root, url, title=''):
                 node.decompose()
     if identity and identity[1] == 'daily.jstor.org':
         clean_jstor_pull_quotes(root)
-        remove_jstor_recommendations(root)
+        remove_jstor_widgets(root)
     if identity and identity[1] in {'damninteresting.com', 'www.damninteresting.com'} and title:
         opening = root.find('p', recursive=False)
         link = opening.select_one(':scope > b > a[href]') if opening else None
@@ -621,6 +732,7 @@ def clean_imported_widgets(root, url, title=''):
                         and 'Last Updated' in wrapper.get_text(' ', strip=True)
                         and not wrapper.select('p, .author, .byline, a[rel~="author"]')):
                     wrapper.decompose()
+        remove_nasa_guide_controls(root, url, title)
         remove_press_contacts(root)
     if identity and identity[1] in {'www.experimental-history.com', 'experimental-history.com',
                                     'www.asimov.press', 'asimov.press'}:
@@ -709,7 +821,7 @@ def clean_imported_widgets(root, url, title=''):
     if identity and identity[1] in {'eff.org', 'www.eff.org'}:
         remove_eff_embed_notice(root, url)
     if identity and identity[1] == 'earthsky.org':
-        remove_earthsky_calendar_promo(root)
+        remove_earthsky_promotions(root)
     if identity and identity[1] in {'earthsky.org', 'ubuntu.com', 'www.ubuntu.com'}:
         first = root.find(['h2', 'h3', 'h4'], class_='wp-block-heading', recursive=False)
         if (first and title and heading_text(first) == ' '.join(title.split())

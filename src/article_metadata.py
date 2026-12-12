@@ -50,6 +50,7 @@ def linked_byline_names(byline):
         value = node.select_one('[itemprop~="name"]') or node
         name = re.sub(r'^by(?:\s*:\s*|\s+)', '', clean(visible_text(value), 100), flags=re.I)
         if not explicit and (node.get('href', '').startswith('#') or 'tag' in node.get('rel', []) or
+                             node.find_parent('li', rel=lambda value: value and 'tag' in value.split()) or
                              name.casefold() in {'follow', 'subscribe', 'share', 'email', 'comments'}):
             continue
         if name and name not in values:

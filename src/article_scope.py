@@ -418,6 +418,21 @@ def article_scope(soup, title='', url=''):
                                       not any(any(score(node)[:2]) for node in articles)):
             return main
     if not any(any(score(node)[:2]) for node in articles):
+        # Elementor's single-post template can use <article> exclusively
+        # for recommendations. Require the matching page title and one
+        # visible story widget outside those cards.
+        stories = []
+        for layout in soup.select('.elementor-location-single[data-elementor-type="single-post"]'):
+            if not editorial(layout) or layout.find_parent(['article', 'blockquote', 'pre', 'code']):
+                continue
+            headings = layout.select('.elementor-widget-theme-post-title h1')
+            bodies = layout.select('.elementor-widget-theme-post-content.post-content')
+            if (len(headings) == len(bodies) == 1 and editorial(headings[0]) and editorial(bodies[0])
+                    and not headings[0].find_parent('article') and not bodies[0].find_parent('article')
+                    and heading_matches(heading_text(headings[0]), title) and bodies[0].find('p')):
+                stories.append(bodies[0])
+        if len(stories) == 1:
+            return stories[0]
         recovered = masthead_body(soup, title)
         if recovered is not None:
             return recovered
