@@ -43,7 +43,8 @@ SPEECH_REASONS = frozenset({'timeout', 'connection_error', 'dns_error', 'tls_err
 
 class SpeechFailure(RuntimeError):
     """Speech failure carrying only allowlisted diagnostic metadata."""
-    def __init__(self, step, reason, *, identity=None, attempt=0, http_status=None):
+    def __init__(self, step, reason, *, identity=None, attempt=0, http_status=None,
+                 episode_id=None, passage_id=None, stream_end=None, audio_bytes=None, ws_close_code=None):
         super().__init__('Could not fit the spoken introduction or narration within the part duration'
                          if step == 'pack_parts' else 'TTS could not voice a passage; episode will be retried')
         self.step = step
@@ -51,6 +52,11 @@ class SpeechFailure(RuntimeError):
         self.identity = identity
         self.attempt = attempt
         self.http_status = http_status
+        self.episode_id = episode_id
+        self.passage_id = passage_id
+        self.stream_end = stream_end
+        self.audio_bytes = audio_bytes
+        self.ws_close_code = ws_close_code
 
     def fields(self):
         step = self.step if type(self.step) is str and self.step in SPEECH_STEPS else 'stream'
@@ -61,7 +67,17 @@ class SpeechFailure(RuntimeError):
         attempt = f' attempt={self.attempt}' if type(self.attempt) is int and 1 <= self.attempt <= 3 else ''
         status = (f' http_status={self.http_status}' if type(self.http_status) is int
                   and 100 <= self.http_status <= 599 else '')
-        return f'reason={reason} step={step}{identity}{attempt}{status}'
+        ids = ''.join(f' {name}={value}' for name, value in
+                      (('episode_id', self.episode_id), ('passage_id', self.passage_id))
+                      if type(value) is str and re.fullmatch(r'[0-9a-f]{32}', value))
+        end = (f' stream_end={self.stream_end}' if type(self.stream_end) is str and self.stream_end in
+               {'returned', 'provider_no_audio', 'timeout', 'http_error', 'websocket_error', 'stream_error'}
+               else '')
+        size = (f' audio_bytes={self.audio_bytes}' if type(self.audio_bytes) is int
+                and 0 <= self.audio_bytes <= 2**31 - 1 and end else '')
+        close = (f' ws_close_code={self.ws_close_code}' if type(self.ws_close_code) is int
+                 and 1000 <= self.ws_close_code <= 4999 and end else '')
+        return f'reason={reason} step={step}{identity}{attempt}{status}{ids}{end}{size}{close}'
 
 
 def failure_reason(error):

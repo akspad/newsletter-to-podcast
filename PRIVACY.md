@@ -18,7 +18,7 @@ For scheduled personal listening, use a private repository with `PUBLISH_TO_PAGE
 | `.state/state.json` | Completed IDs, episodes, retry payloads and source configuration | Outside `site/`; never serve. Private Actions caches are accessible to people with repository access. |
 | `site/podcast-state.enc` | Encrypted processing state and retry payloads | Public ciphertext authenticated and encrypted with the secret `STATE_ENCRYPTION_KEY`. Do not commit or expose the key. |
 | `site/feed.xml`, `site/episodes/` | Source titles, URLs, audio and full-narration article text | Share only as intended; public hosting reveals your reading choices. |
-| Workflow logs | Progress and sanitized failure types | Source titles are disabled by default. Public workflow logs are visible. |
+| Workflow logs | Progress and sanitized failure types | Source titles are disabled by default. On failure, public publishing logs pseudonymous episode and passage IDs derived with a separate domain of the site state key, plus limited stream outcome, status or close code when available, and audio byte counts. IDs support comparisons within one publication; they contain no raw text or URL and change when the state key rotates. Public workflow logs are visible. |
 | Gemini | Article text sent for summaries | Review provider data-use terms and account settings. Full narration does not send text to Gemini. |
 | Edge TTS | Narration text sent for audio generation | Applies to both modes. |
 

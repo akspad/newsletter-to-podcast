@@ -1,6 +1,8 @@
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
+import base64
+import hmac
 import math
 import re
 import security
@@ -61,7 +63,43 @@ def boundary_text(text):
     return "".join(char for char in normalize("NFKC", text).casefold() if char.isalnum())
 
 
-async def save_audio(communication, path, text):
+_diagnostic_episode_key = ContextVar("diagnostic_episode_key", default=None)
+
+
+@contextmanager
+def episode_logging(episode_key: str):
+    # Public Actions already requires a site-specific high-entropy state key.
+    # Derive a separate log domain; never use the public episode ID or a bare
+    # content hash, and never give Preview inputs persistent log identifiers.
+    key = None
+    if os.environ.get("PUBLISH_TO_PAGES") == "true":
+        from storage import validate_key
+        secret = base64.urlsafe_b64decode(validate_key())
+        log_key = hmac.digest(secret, b"newsletter-podcast/speech-diagnostics/v1", "sha256")
+        key = hmac.digest(log_key, b"episode:" + episode_key.encode(), "sha256")
+    token = _diagnostic_episode_key.set(key)
+    try:
+        yield
+    finally:
+        _diagnostic_episode_key.reset(token)
+
+
+def diagnostic_ids(text):
+    key = _diagnostic_episode_key.get()
+    if key is None:
+        return None, None
+    episode = hmac.digest(key, b"episode-id", "sha256")[:16].hex()
+    passage = hmac.digest(key, b"passage:" + text.encode(), "sha256")[:16].hex()
+    return episode, passage
+
+
+@dataclass
+class StreamObservation:
+    audio_bytes: int = 0
+    returned: bool = False
+
+
+async def save_audio(communication, path, text, *, observation=None):
     budget = _audio_budget.get()
     count = 0
     expected = boundary_text(text)
@@ -81,11 +119,15 @@ async def save_audio(communication, path, text):
                 continue
             data = item["data"]
             count += len(data)
+            if observation is not None:
+                observation.audio_bytes = count
             if budget is not None:
                 budget.bytes += len(data)
             if count > security.MAX_AUDIO_BYTES or (budget and budget.bytes > security.MAX_AUDIO_BYTES):
                 raise security.BudgetExceeded("Narration exceeds the temporary audio byte limit")
             output.write(data)
+        if observation is not None:
+            observation.returned = True
     if covered != len(expected) or not end_ticks:
         raise IncompleteNarrationError("The speech stream did not reach the end of the passage")
     return end_ticks / 10_000_000  # Edge metadata uses 100 ns ticks.
@@ -138,9 +180,10 @@ def duration(path, *, verify=False) -> float:
 _speech_result = ContextVar('speech_result', default=None)
 
 
-def speech_failure(error, step, identity=None, attempt=0):
+def speech_failure(error, step, identity=None, attempt=0, *,
+                   observation=None, episode_id=None, passage_id=None):
     from aiohttp import (ClientConnectionError, ClientConnectorCertificateError, ClientConnectorDNSError,
-                         ClientResponseError, ClientSSLError)
+                         ClientResponseError, ClientSSLError, WebSocketError as TransportWebSocketError)
     try:
         from edge_tts.exceptions import (NoAudioReceived, SkewAdjustmentError,
                                          UnexpectedResponse, UnknownResponse, WebSocketError)
@@ -148,11 +191,10 @@ def speech_failure(error, step, identity=None, attempt=0):
         # Keep the original error classifiable even if Edge's optional import fails.
         NoAudioReceived = SkewAdjustmentError = UnexpectedResponse = UnknownResponse = WebSocketError = ()
 
-    if type(error) is SpeechFailure:
-        return SpeechFailure(step, error.reason, identity=identity, attempt=attempt)
-
     status = None
-    if isinstance(error, ClientResponseError):
+    if type(error) is SpeechFailure:
+        reason = error.reason
+    elif isinstance(error, ClientResponseError):
         status = error.status
         reason = {401: 'authentication_failed', 403: 'permission_denied',
                   429: 'rate_limited'}.get(status if type(status) is int else None)
@@ -168,7 +210,7 @@ def speech_failure(error, step, identity=None, attempt=0):
         reason = 'no_audio'
     elif isinstance(error, UnknownResponse) or isinstance(error, UnexpectedResponse):
         reason = 'invalid_provider_response'
-    elif isinstance(error, WebSocketError):
+    elif isinstance(error, WebSocketError) or isinstance(error, TransportWebSocketError):
         reason = 'websocket_error'
     elif isinstance(error, SkewAdjustmentError):
         reason = 'clock_skew_error'
@@ -181,7 +223,28 @@ def speech_failure(error, step, identity=None, attempt=0):
         command = getattr(error, 'cmd', None)
         if type(command) in (tuple, list) and command and type(command[0]) is str:
             step = {'ffprobe': 'probe_clip', 'ffmpeg': 'decode_clip'}.get(command[0], step)
-    return SpeechFailure(step, reason, identity=identity, attempt=attempt, http_status=status)
+    end = size = close = None
+    if observation is not None:
+        size = observation.audio_bytes
+        # Report only what we saw; older Edge releases sometimes provide no
+        # transport close code at all. Do not parse their exception messages.
+        if observation.returned:
+            end = 'returned'
+        elif isinstance(error, NoAudioReceived):
+            end = 'provider_no_audio'
+        elif reason == 'timeout':
+            end = 'timeout'
+        elif status is not None:
+            end = 'http_error'
+        elif reason == 'websocket_error':
+            end = 'websocket_error'
+            if isinstance(error, TransportWebSocketError):
+                close = error.code
+        else:
+            end = 'stream_error'
+    return SpeechFailure(step, reason, identity=identity, attempt=attempt, http_status=status,
+                         episode_id=episode_id, passage_id=passage_id,
+                         stream_end=end, audio_bytes=size, ws_close_code=close)
 
 
 def speak(text: str, path: Path, attempts=3) -> bool:
@@ -193,6 +256,7 @@ def speak(text: str, path: Path, attempts=3) -> bool:
     # The Edge endpoint is unofficial and sometimes returns no audio for a request, so retry with backoff.
     limit = min(attempts, 3)
     speech_id = uuid.uuid4().hex
+    episode_id, passage_id = diagnostic_ids(text)
     for n in range(limit):
         security.charge("tts_calls", 1)
         budget = _audio_budget.get()
@@ -201,13 +265,16 @@ def speak(text: str, path: Path, attempts=3) -> bool:
             if budget.calls > 240:
                 raise security.BudgetExceeded("Narration exceeds the TTS call limit")
         step = 'configure'
+        observation = None
         try:
             # --env-file is loaded after imports, so read voice options at call time.
             voice = os.environ.get("TTS_VOICE") or VOICE
             rate = os.environ.get("TTS_RATE") or RATE
             communication = edge_tts.Communicate(text, voice, rate=rate, boundary="SentenceBoundary")
             step = 'stream'
-            speech_end = asyncio.run(asyncio.wait_for(save_audio(communication, path, text), timeout=60))
+            observation = StreamObservation()
+            speech_end = asyncio.run(asyncio.wait_for(
+                save_audio(communication, path, text, observation=observation), timeout=60))
             step = 'validate_clip'
             if path.stat().st_size > 0:
                 seconds = duration(path, verify=True)
@@ -223,7 +290,8 @@ def speak(text: str, path: Path, attempts=3) -> bool:
         except security.BudgetExceeded:
             raise
         except Exception as error:
-            diagnostic = speech_failure(error, step, speech_id, n + 1)
+            diagnostic = speech_failure(error, step, speech_id, n + 1, observation=observation,
+                                        episode_id=episode_id, passage_id=passage_id)
             if (result := _speech_result.get()) is not None:
                 result[:] = [diagnostic]
             outcome = 'retry' if n + 1 < limit else 'exhausted'

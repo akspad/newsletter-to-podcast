@@ -125,7 +125,7 @@ def make_episode(sub, pub, post, now, state, settings):
     path = settings.site / "episodes" / f"{key}.mp3"
     try:
         set_episode_stage('speech')
-        with checkpoints.use(settings.state_dir):
+        with checkpoints.use(settings.state_dir), tts.episode_logging(key):
             if mode == "full":
                 paths = tts.synthesize_full(script, path, settings.max_seconds, intro)
             else:
