@@ -177,7 +177,7 @@ MAX_EPISODE_MINUTES=5
 
 The script budgets roughly 130 spoken words per minute, up to `MAX_SCRIPT_WORDS`. The final audio is capped to the configured duration. If a voice is unusually slow, the hard cap can cut the ending; reduce `MAX_SCRIPT_WORDS` to leave more headroom.
 
-Full narration does not use the summary model. Changing modes affects new articles; already completed articles are not regenerated.
+Summary mode checks the final, trimmed script against the available source in a second bounded model call before generating audio or show notes. If the review rejects the draft or cannot confirm it, the article is queued instead of published. This is a safeguard, not a guarantee of factual accuracy. Full narration does not use either summary model call. Changing modes affects new articles; already completed articles are not regenerated.
 
 ## Choose your sources
 
@@ -232,7 +232,7 @@ Leave `LOOKBACK_HOURS` blank for automatic catch-up. If upgrading from an older 
 
 ### Podcast descriptions
 
-Every episode description begins with a clickable “Original article” link using the episode’s source URL. Existing episodes gain the link when the feed is rebuilt, without regenerating audio. Full narrations include the available article text in their podcast descriptions, including every split part, within the per-article description budget. New summary episodes include the generated spoken summary in their descriptions. Existing summary descriptions are preserved because their original scripts were not saved. Existing full-narration placeholders are updated on the next successful run when the article is still returned by its configured source; audio, dates and episode identities are preserved. Unavailable articles retain their existing notes for a later retry.
+Every episode description begins with a clickable “Original article” link using the episode’s source URL. Existing episodes gain the link when the feed is rebuilt, without regenerating audio. Full narrations include the available article text in their podcast descriptions, including every split part, within the per-article description budget. New summary episodes include the generated spoken summary in their descriptions. Existing summary descriptions are preserved unless an explicit episode correction is recorded. A notes correction does not replace the existing audio. Existing full-narration placeholders are updated on the next successful run when the article is still returned by its configured source; audio, dates and episode identities are preserved. Unavailable articles retain their existing notes for a later retry.
 
 This replaces the old generic full-narration placeholder and no longer requires `INCLUDE_FULL_TEXT`. The landing page continues to show the project demo without personal feed metadata. Article text is part of the podcast feed output; subscription lists, per-source settings, credentials and retry payloads stay in private configuration and encrypted processing state. Source titles and article text are omitted from default workflow logs.
 

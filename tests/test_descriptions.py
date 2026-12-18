@@ -174,6 +174,24 @@ class DescriptionTests(unittest.TestCase):
                 path.write_text(document)
                 episode = feed.read(path)[0]
 
+    def test_explicit_correction_matches_id_and_source_and_preserves_audio_identity(self):
+        original = self.old_episode(description_html="<p>Old summary</p>",
+                                    rss_guid="https://fictional.example/id",
+                                    enclosure_url="https://fictional.example/audio.mp3")
+        key = (original["guid"], original["link"])
+        similar = dict(original, guid="other-id", rss_guid="https://fictional.example/other")
+        before = ET.fromstring(feed.build("https://fictional.example", [original])).find("channel/item")
+        with patch.dict(feed.NOTES_CORRECTIONS, {key: "Correction: eligibility was not confirmed."}):
+            after, untouched = ET.fromstring(feed.build("https://fictional.example", [original, similar])).findall("channel/item")
+        self.assertIn("Correction: eligibility was not confirmed.", after.findtext("description"))
+        self.assertNotIn("Old summary", after.findtext("description"))
+        self.assertIn(SOURCE_LINK, after.findtext("description"))
+        self.assertIn("Old summary", untouched.findtext("description"))
+        for tag in ("guid", "title", "pubDate", "link"):
+            self.assertEqual(before.findtext(tag), after.findtext(tag))
+        self.assertEqual(before.find("enclosure").attrib, after.find("enclosure").attrib)
+        self.assertEqual(original["description_html"], "<p>Old summary</p>")
+
     def test_source_link_escapes_html_and_skips_non_web_urls(self):
         link = 'https://fictional.example/article?a=1&b="<tag>"'
         for source_url in (link, "", "javascript:alert(1)", "//fictional.example/article", "https://["):

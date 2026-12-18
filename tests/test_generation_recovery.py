@@ -127,6 +127,10 @@ class QuotedAudioPathTests(unittest.TestCase):
 
 class SummaryRecoveryTests(unittest.TestCase):
     def provider(self, generate):
+        def dispatch(**kwargs):
+            if kwargs['config'].system_instruction == summarize.REVIEW_INSTRUCTION:
+                return self.response('PASS')
+            return generate(**kwargs)
         google = types.ModuleType('google')
         genai = types.ModuleType('google.genai')
         class APIError(Exception):
@@ -135,7 +139,7 @@ class SummaryRecoveryTests(unittest.TestCase):
         class GenerateContentConfig:
             def __init__(self, **kwargs):
                 self.__dict__.update(kwargs)
-        genai.Client = lambda: types.SimpleNamespace(models=types.SimpleNamespace(generate_content=generate))
+        genai.Client = lambda: types.SimpleNamespace(models=types.SimpleNamespace(generate_content=dispatch))
         genai.errors = types.SimpleNamespace(APIError=APIError)
         genai.types = types.SimpleNamespace(GenerateContentConfig=GenerateContentConfig)
         google.genai = genai
@@ -194,11 +198,10 @@ class SummaryRecoveryTests(unittest.TestCase):
 
     def test_non_transient_api_errors_do_not_retry_or_fall_back(self):
         calls = []
-        modules, APIError = self.provider(lambda **kwargs: None)
         def generate(**kwargs):
             calls.append(kwargs['model'])
             raise APIError(400)
-        modules['google.genai'].Client = lambda: types.SimpleNamespace(models=types.SimpleNamespace(generate_content=generate))
+        modules, APIError = self.provider(generate)
         with patch.dict(sys.modules, modules), patch.dict(os.environ, {}, clear=True), self.assertRaises(APIError):
             summarize.write_script('Science Notes', 'Alice', 'A discovery', BODY)
         self.assertEqual(len(calls), 1)
@@ -207,14 +210,12 @@ class SummaryRecoveryTests(unittest.TestCase):
         for code in (502, 504):
             for fallback in (False, True):
                 calls = []
-                modules, APIError = self.provider(lambda **kwargs: None)
                 def generate(**kwargs):
                     calls.append(kwargs['model'])
                     if kwargs['model'] == 'gemini-flash-latest' and (fallback or len(calls) == 1):
                         raise APIError(code)
                     return self.response('A complete summary.')
-                modules['google.genai'].Client = lambda: types.SimpleNamespace(
-                    models=types.SimpleNamespace(generate_content=generate))
+                modules, APIError = self.provider(generate)
                 with self.subTest(code=code, fallback=fallback), patch.dict(sys.modules, modules), \
                         patch.dict(os.environ, {}, clear=True), patch('summarize.time.sleep'), \
                         contextlib.redirect_stdout(io.StringIO()):
@@ -225,12 +226,10 @@ class SummaryRecoveryTests(unittest.TestCase):
 
     def test_gateway_errors_still_stop_after_both_models_exhaust_their_attempts(self):
         calls = []
-        modules, APIError = self.provider(lambda **kwargs: None)
         def generate(**kwargs):
             calls.append(kwargs['model'])
             raise APIError(504)
-        modules['google.genai'].Client = lambda: types.SimpleNamespace(
-            models=types.SimpleNamespace(generate_content=generate))
+        modules, APIError = self.provider(generate)
         with patch.dict(sys.modules, modules), patch.dict(os.environ, {}, clear=True), \
                 patch('summarize.time.sleep'), contextlib.redirect_stdout(io.StringIO()), \
                 self.assertRaisesRegex(RuntimeError, 'no script'):

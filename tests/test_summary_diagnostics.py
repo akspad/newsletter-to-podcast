@@ -36,11 +36,19 @@ def response(text='A complete summary.', finish='STOP', block=None):
 
 
 @contextlib.contextmanager
-def provider(results):
+def provider(results, reviews=None):
     google = types.ModuleType('google')
     genai = types.ModuleType('google.genai')
     calls = []
+    review_results = iter(reviews) if reviews is not None else None
+    review_calls = []
     def generate(**kwargs):
+        if kwargs['config'].system_instruction == summarize.REVIEW_INSTRUCTION:
+            review_calls.append(kwargs)
+            result = next(review_results) if review_results is not None else response('PASS')
+            if isinstance(result, Exception):
+                raise result
+            return result
         calls.append(kwargs)
         result = results[min(len(calls) - 1, len(results) - 1)]
         if isinstance(result, Exception):
@@ -54,6 +62,8 @@ def provider(results):
             patch.dict(os.environ, {'SUMMARY_MODEL': PRIVATE}, clear=True), \
             patch('summarize.time.sleep') as pause:
         yield calls, pause
+        if reviews is not None and not review_calls:
+            raise AssertionError("Expected the final script to be reviewed")
 
 
 def call():
@@ -196,6 +206,62 @@ class SummaryDiagnosticsTests(unittest.TestCase):
             self.assertEqual(outer.fields(RuntimeError(PRIVATE)), 'stage=speech reason=runtime_error')
         with monitoring.episode_attempt() as following:
             self.assertIsNone(following.summary)
+
+    def test_fidelity_verdicts_fail_closed_without_logging_source_or_draft(self):
+        for verdict, reason in [(response('FAIL'), 'fidelity_rejected'),
+                                (response('PASS\n' + PRIVATE), 'fidelity_unavailable'),
+                                (response('PASS', 'MAX_TOKENS'), 'fidelity_unavailable'),
+                                (response('PASS', 'SAFETY'), 'fidelity_unavailable'),
+                                (response(''), 'fidelity_unavailable'),
+                                (APIError(503), 'fidelity_unavailable')]:
+            with self.subTest(reason=reason), provider([response(PRIVATE)], [verdict]) as (drafts, pause), \
+                    contextlib.redirect_stderr(io.StringIO()) as out, self.assertRaises(RuntimeError):
+                call()
+            self.assertEqual(len(drafts), 1)
+            pause.assert_not_called()
+            self.assertIn(f'event=failed reason={reason}', out.getvalue())
+            self.assertNotIn('event=completed', out.getvalue())
+            self.assert_private(out.getvalue())
+
+    def test_material_changes_are_held_before_audio_and_rss_when_reviewer_rejects(self):
+        article = ("The authors estimate that Alder Works might qualify if it owns the tools, "
+                   "incurs qualifying costs, and starts by December 31. The county did not object "
+                   "to a request; a federal approval has not been confirmed.")
+        faithful = ("The authors estimate that Alder Works could qualify if it owns the tools, "
+                    "incurs qualifying costs, and starts by December thirty-first. "
+                    "The county did not object; federal approval is unconfirmed.")
+        variants = [
+            ("This may be a preview. Alder Works qualifies by importing tools.", 'FAIL'),
+            ("The county granted federal approval.", 'FAIL'),
+            (faithful.replace("by December", "before December"), 'FAIL'),
+            (faithful, 'PASS'),
+        ]
+        for draft, verdict in variants:
+            with self.subTest(draft=draft), tempfile.TemporaryDirectory() as directory, \
+                    provider([response(draft)], [response(verdict)]), \
+                    patch.dict(os.environ, {'SITE_DIR': directory + '/site',
+                                            'STATE_DIR': directory + '/state'}, clear=True), \
+                    contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                post = {'id': 'fiction', 'title': 'Fictional filing', 'slug': 'filing', 'audience': 'only_paid',
+                        'post_date': datetime.now(timezone.utc).isoformat(), 'wordcount': 2000}
+                pub = {'base': 'https://fictional.example', 'name': 'Fictional', 'mode': 'summary'}
+                source = types.SimpleNamespace(recent_posts=lambda _: [post], post_text=lambda *_: (post, article))
+                def placeholder(text, target, maximum):
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    target.write_bytes(b'synthetic audio')
+                with patch('tts.synthesize', side_effect=placeholder) as speech, patch('tts.duration', return_value=10):
+                    main.run(config.Settings.from_env(), [pub], source)
+                state = json.loads((Path(directory) / 'state/state.json').read_text())
+                rss = (Path(directory) / 'site/feed.xml').read_text()
+                if verdict == 'FAIL':
+                    speech.assert_not_called()
+                    self.assertEqual(len(state['retry']), 1)
+                    self.assertEqual(state['episodes'], [])
+                    self.assertNotIn(draft, rss)
+                else:
+                    self.assertEqual(speech.call_args.args[0], draft)
+                    self.assertEqual(state['retry'], [])
+                    self.assertIn(draft, rss)
 
     def test_pipeline_final_failure_has_same_id_and_preserves_the_retry(self):
         with tempfile.TemporaryDirectory() as directory, provider([APIError(400)]), \

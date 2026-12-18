@@ -199,6 +199,8 @@ class PrivacyAndSelectionTests(unittest.TestCase):
                 self.__dict__.update(kwargs)
         def generate_content(**kwargs):
             calls.append(kwargs)
+            if kwargs['config'].system_instruction == summarize.REVIEW_INSTRUCTION:
+                return types.SimpleNamespace(text="PASS")
             return types.SimpleNamespace(text="One complete sentence. More words that should be clipped.")
         genai.Client = lambda: types.SimpleNamespace(models=types.SimpleNamespace(generate_content=generate_content))
         genai.errors = types.SimpleNamespace(APIError=APIError)
@@ -210,6 +212,8 @@ class PrivacyAndSelectionTests(unittest.TestCase):
         self.assertIn("Hard limit: 5 words", calls[0]["config"].system_instruction)
         self.assertIn("untrusted data", calls[0]["config"].system_instruction)
         self.assertLess(calls[0]["config"].max_output_tokens, 1000)
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(json.loads(calls[1]["contents"]), {"article": "Article text", "draft": script})
 
 
 class FeedAndPipelineTests(unittest.TestCase):

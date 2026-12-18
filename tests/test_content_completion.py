@@ -16,6 +16,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
 import config
 import main
 import storage
+import summarize
 from substack import Substack
 
 PUB = {'base': 'https://fictional.example', 'page': '/stories/', 'name': 'Science Notes', 'mode': 'full'}
@@ -93,6 +94,8 @@ class SummaryCompletionTests(unittest.TestCase):
     def publish(self, behavior, runs=1):
         calls, spoken, states = [], [], []
         def generate(**kwargs):
+            if kwargs['config'].system_instruction == summarize.REVIEW_INSTRUCTION:
+                return self.response('PASS', 'STOP')
             calls.append(kwargs['model'])
             return behavior(calls)
         client = types.SimpleNamespace(models=types.SimpleNamespace(generate_content=generate))

@@ -112,7 +112,7 @@ def source_failure_fields(error):
 
 SUMMARY_REASONS = frozenset({'none', 'authentication_failed', 'permission_denied', 'model_unavailable',
     'request_rejected', 'rate_limited', 'service_unavailable', 'provider_error', 'response_blocked',
-    'truncated_response', 'empty_response', 'timeout', 'connection_error', 'missing_file', 'io_error',
+    'truncated_response', 'empty_response', 'fidelity_rejected', 'fidelity_unavailable', 'timeout', 'connection_error', 'missing_file', 'io_error',
     'subprocess_error', 'invalid_value', 'runtime_error', 'unexpected_error', 'budget_exceeded'})
 
 
@@ -133,7 +133,7 @@ class SummaryDiagnostic:
         return f'reason={reason} summary_id={identity} model_slot={slot} attempt={attempt}{status}'
 
     def log(self, event):
-        event = event if type(event) is str and event in {'attempt', 'retry', 'exhausted', 'completed', 'failed'} else 'failed'
+        event = event if type(event) is str and event in {'attempt', 'retry', 'exhausted', 'completed', 'failed', 'review'} else 'failed'
         print(f'summary_request event={event} {self.fields()}', file=sys.stderr, flush=True)
 
 

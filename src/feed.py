@@ -10,6 +10,19 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 
+# Published corrections keyed by both stable episode ID and the public source URL.
+# Change notes only; clients may retain the original audio.
+NOTES_CORRECTIONS = {
+    ("post-fa76c4b06ba5aa313f46fa64", "https://newsletter.semianalysis.com/p/ingot-we-trust-musks-moves-towards"):
+        "Correction: The original podcast summary overstated the article’s claims about tax credits and approvals. "
+        "The article describes a possible Section 48D safe-harbor path, not a finding that Tesla or SpaceX qualifies. "
+        "It describes the deadline as by December 31, 2026, and discusses conditions including ownership, "
+        "when costs are incurred, which property qualifies, and continuity. A county non-objection is not "
+        "federal Foreign-Trade Zone approval, and the article did not verify a separate governor’s signature. "
+        "This correction replaces the previous show notes; the original audio has not been replaced.",
+}
+
+
 def escape(text, entities=None):
     if not isinstance(text, str):
         raise ValueError("Feed text must be a string")
@@ -82,7 +95,9 @@ def build(site_url: str, episodes: list, title="Newsletter Podcast") -> str:
         rss_guid = e.get("rss_guid") or f"{site_url}/{e['guid']}"
         enclosure_url = e.get("enclosure_url") or f"{site_url}/episodes/{e['file']}"
         source = article_link(e["link"])
-        notes = source + (e.get("description_html") or html(e["description"])).removeprefix(source)
+        correction = NOTES_CORRECTIONS.get((e["guid"], e["link"]))
+        body = html(correction) if correction else e.get("description_html") or html(e["description"])
+        notes = source + body.removeprefix(source)
         items.append(f"""    <item>
       <title>{escape(e['title'])}</title>
       <description>{escape(notes)}</description>
