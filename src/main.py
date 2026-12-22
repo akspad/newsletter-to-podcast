@@ -231,11 +231,6 @@ def state_timestamp(value):
 def _run(settings, publications, sub):
     sub.download_bytes = 0
     state = load_state(settings)
-    if (os.environ.get("GITHUB_EVENT_NAME") == "push" and
-            os.environ.get("GITHUB_REPOSITORY") == "akspad/newsletter-to-podcast" and
-            settings.site_url == "https://akspad.github.io/newsletter-to-podcast"):
-        from repair_dec21 import repair
-        return repair(settings, state)
     now = datetime.now(timezone.utc)
     if os.environ.get("GITHUB_EVENT_NAME") == "schedule":
         if not scheduled_run_due(state, now, settings.runs_per_day):
