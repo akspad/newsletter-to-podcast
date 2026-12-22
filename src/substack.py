@@ -677,7 +677,7 @@ class Substack:
         return full, html_to_text(full.get("body_html") or "")
 
 
-def html_to_text(html: str, *, title='', url='') -> str:
+def html_to_text(html: str, *, title='', url='', for_speech=False) -> str:
     from bs4 import BeautifulSoup, CData, NavigableString
 
     soup = BeautifulSoup(html, "html.parser")
@@ -771,6 +771,9 @@ def html_to_text(html: str, *, title='', url='') -> str:
     for node in list(soup.find_all(string=True)):
         if type(node) in (NavigableString, CData) and node.find_parent(['pre', 'code']) is None:
             node.replace_with(re.sub(r'\s+', ' ', str(node)))
+    if for_speech:
+        from narration import narrate_tables
+        narrate_tables(soup)
     for node in soup.find_all(['p', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'li', 'blockquote', 'figcaption',
                                'div', 'section', 'article', 'ul', 'ol', 'pre', 'table', 'thead', 'tbody',
                                'tfoot', 'tr', 'caption', 'dl', 'dt', 'dd', 'br', 'hr']):

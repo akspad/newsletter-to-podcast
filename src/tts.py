@@ -16,6 +16,7 @@ import uuid
 from pathlib import Path
 from unicodedata import normalize
 
+from narration import spoken_numbers
 from monitoring import IncompleteNarrationError, SpeechFailure, failure_reason
 
 # Microsoft Edge's free neural voices; list others with `edge-tts --list-voices`.
@@ -34,6 +35,15 @@ def speech_text(text: str) -> str:
     # Joiners next to ASCII are obfuscation in English sources. Keep joiners
     # inside other scripts (e.g. Persian and Indic), where they are meaningful.
     return re.sub(r"(?<=[\x00-\x7f])[\u200c\u200d]+|[\u200c\u200d]+(?=[\x00-\x7f])", "", text)
+
+
+def english_voice():
+    return (os.environ.get("TTS_VOICE") or VOICE).lower().startswith("en-")
+
+
+def narration_text(text):
+    text = speech_text(text)
+    return spoken_numbers(text) if english_voice() else text
 
 
 @dataclass
@@ -250,7 +260,7 @@ def speech_failure(error, step, identity=None, attempt=0, *,
 def speak(text: str, path: Path, attempts=3) -> bool:
     import edge_tts
 
-    text = speech_text(text)
+    text = narration_text(text)
     if not text.strip():
         raise ValueError("Cannot narrate empty text")
     # The Edge endpoint is unofficial and sometimes returns no audio for a request, so retry with backoff.
@@ -309,7 +319,7 @@ def speak_pieces(text: str, tmp: Path, name: str) -> list[Path]:
 def _speak_pieces(text: str, tmp: Path, name: str) -> list[Path]:
     """Voices text, splitting a chunk that keeps failing into halves rather than losing the episode."""
     # Normalize before cache lookup so old speech for corrupted text is not reused.
-    text = speech_text(text)
+    text = narration_text(text)
     if not text.strip():
         raise ValueError("Cannot narrate empty text")
     path = tmp / f"{name}.mp3"
@@ -370,7 +380,7 @@ def synthesize(script: str, out_path: Path, max_seconds: float | None = MAX_SECO
 def _synthesize(script: str, out_path: Path, max_seconds: float | None) -> float:
     """Renders script to a mono MP3, cut at max_seconds if given; returns its duration in seconds."""
     security.check_text(script, security.MAX_ARTICLE_BYTES + 8192)
-    script = speech_text(script)
+    script = narration_text(script)
     pieces = chunks(script)
     if len(pieces) > security.MAX_TTS_CHUNKS:
         raise security.BudgetExceeded("Narration exceeds the chunk limit")
@@ -477,7 +487,7 @@ def pack_clips(clips, capacity):
 def synthesize_full(script: str, out_path: Path, max_seconds: float | None, intro: str) -> list[Path]:
     """Assemble measured text passages with a spoken introduction and accurate part count."""
     security.check_text(f"{intro}\n{script}", security.MAX_ARTICLE_BYTES + 8192)
-    script, intro = speech_text(script), speech_text(intro)
+    script, intro = narration_text(script), narration_text(intro)
     if not script.strip() or not intro.strip():
         raise ValueError("Full narration needs an introduction and nonempty text")
     if max_seconds is not None and (not math.isfinite(max_seconds) or max_seconds < 1):

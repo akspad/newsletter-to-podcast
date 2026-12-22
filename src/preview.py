@@ -129,8 +129,8 @@ def article_text(url):
 
 
 def excerpt(text):
-    from tts import speech_text
-    words = speech_text(text).split()
+    from tts import narration_text
+    words = narration_text(text).split()
     if not words:
         raise ValueError("Add some readable article text.")
     # Bound both word count and characters, including languages without spaces.

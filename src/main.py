@@ -112,8 +112,13 @@ def make_episode(sub, pub, post, now, state, settings):
     if mode == "full":
         intro = f"{pub['name']}. {post['title']}. By {author}."
         script = text
+        body = full.get("body_html") or ""
+        if "<table" in body.lower() and tts.english_voice():
+            context = (dict(title=post.get("title", ""), url=post.get("canonical_url", ""))
+                       if pub.get("rss") or pub.get("page") else {})
+            script = html_to_text(body, for_speech=True, **context)
         if preview:
-            script = f"This source has restricted access; reading the text available from the source.\n{text}"
+            script = f"This source has restricted access; reading the text available from the source.\n{script}"
     else:
         set_episode_stage('summary')
         script = summarize.write_script(pub["name"], author, post["title"], text,
@@ -226,6 +231,11 @@ def state_timestamp(value):
 def _run(settings, publications, sub):
     sub.download_bytes = 0
     state = load_state(settings)
+    if (os.environ.get("GITHUB_EVENT_NAME") == "push" and
+            os.environ.get("GITHUB_REPOSITORY") == "akspad/newsletter-to-podcast" and
+            settings.site_url == "https://akspad.github.io/newsletter-to-podcast"):
+        from repair_dec21 import repair
+        return repair(settings, state)
     now = datetime.now(timezone.utc)
     if os.environ.get("GITHUB_EVENT_NAME") == "schedule":
         if not scheduled_run_due(state, now, settings.runs_per_day):
