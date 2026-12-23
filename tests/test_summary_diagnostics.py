@@ -263,6 +263,43 @@ class SummaryDiagnosticsTests(unittest.TestCase):
                     self.assertEqual(state['retry'], [])
                     self.assertIn(draft, rss)
 
+    def test_numeric_unit_gate_catches_horinger_mismatch_before_review_and_audio(self):
+        article = 'Horinger had 1.3GW built and about 1GW in operation.'
+        for draft, accepted in [('Horinger had one gigabyte in operation.', False),
+                                ('Horinger had one gigawatt in operation.', True),
+                                ('Horinger had one thousand megawatts in operation.', True)]:
+            with self.subTest(draft=draft), tempfile.TemporaryDirectory() as directory, \
+                    provider([response(draft)]), \
+                    patch.dict(os.environ, {'SITE_DIR': directory + '/site',
+                                            'STATE_DIR': directory + '/state'}, clear=True), \
+                    contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()) as err:
+                post = {'id': 'fiction', 'title': 'Capacity', 'slug': 'capacity', 'audience': 'everyone',
+                        'post_date': datetime.now(timezone.utc).isoformat(), 'wordcount': 2000}
+                pub = {'base': 'https://fictional.example', 'name': 'Fictional', 'mode': 'summary'}
+                source = types.SimpleNamespace(recent_posts=lambda _: [post], post_text=lambda *_: (post, article))
+                def placeholder(text, target, maximum):
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    target.write_bytes(b'synthetic audio')
+                with patch('summarize.verify_script', wraps=summarize.verify_script) as review, \
+                        patch('tts.synthesize', side_effect=placeholder) as speech, patch('tts.duration', return_value=10):
+                    main.run(config.Settings.from_env(), [pub], source)
+                state = json.loads((Path(directory) / 'state/state.json').read_text())
+                rss = (Path(directory) / 'site/feed.xml').read_text()
+                if accepted:
+                    review.assert_called_once()
+                    self.assertEqual(speech.call_args.args[0], draft)
+                    self.assertEqual(state['retry'], [])
+                    self.assertIn(draft, rss)
+                else:
+                    review.assert_not_called()
+                    speech.assert_not_called()
+                    self.assertEqual(len(state['retry']), 1)
+                    self.assertEqual(state['episodes'], [])
+                    self.assertNotIn(draft, rss)
+                    self.assertIn('stage=summary reason=numeric_unit_rejected', err.getvalue())
+                    self.assertNotIn(draft, err.getvalue())
+                    self.assertNotIn(article, err.getvalue())
+
     def test_pipeline_final_failure_has_same_id_and_preserves_the_retry(self):
         with tempfile.TemporaryDirectory() as directory, provider([APIError(400)]), \
                 patch.dict(os.environ, {'SITE_DIR': directory + '/site', 'STATE_DIR': directory + '/state'}, clear=True), \

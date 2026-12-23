@@ -112,7 +112,7 @@ def source_failure_fields(error):
 
 SUMMARY_REASONS = frozenset({'none', 'authentication_failed', 'permission_denied', 'model_unavailable',
     'request_rejected', 'rate_limited', 'service_unavailable', 'provider_error', 'response_blocked',
-    'truncated_response', 'empty_response', 'fidelity_rejected', 'fidelity_unavailable', 'timeout', 'connection_error', 'missing_file', 'io_error',
+    'truncated_response', 'empty_response', 'fidelity_rejected', 'fidelity_unavailable', 'numeric_unit_rejected', 'timeout', 'connection_error', 'missing_file', 'io_error',
     'subprocess_error', 'invalid_value', 'runtime_error', 'unexpected_error', 'budget_exceeded'})
 
 

@@ -177,7 +177,7 @@ MAX_EPISODE_MINUTES=5
 
 The script budgets roughly 130 spoken words per minute, up to `MAX_SCRIPT_WORDS`. The final audio is capped to the configured duration. If a voice is unusually slow, the hard cap can cut the ending; reduce `MAX_SCRIPT_WORDS` to leave more headroom.
 
-Summary mode checks the final, trimmed script against the available source in a second bounded model call before generating audio or show notes. If the review rejects the draft or cannot confirm it, the article is queued instead of published. This is a safeguard, not a guarantee of factual accuracy. Full narration does not use either summary model call. Changing modes affects new articles; already completed articles are not regenerated.
+Summary mode first checks explicit recognized technical number-and-unit claims against the available source and title, with compatible unit conversions and limited explicit rounding. Unsupported claims queue with `numeric_unit_rejected` before review, audio, or show notes. The check is deliberately bounded to recognized power, energy, apparent power, frequency, data, data rate, distance, mass and latency units; it does not verify entity association, arbitrary calculations, currencies, calendar durations, or all numeric forms. The final, trimmed script also undergoes a second bounded model review against the available source before generating audio or show notes. If the review rejects the draft or cannot confirm it, the article is queued instead of published. This is a safeguard, not a guarantee of factual accuracy. Full narration does not use either summary model call. Changing modes affects new articles; already completed articles are not regenerated.
 
 ## Choose your sources
 

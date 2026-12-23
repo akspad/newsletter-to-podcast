@@ -1,5 +1,6 @@
 """Generate a bounded spoken summary; full narration does not import this SDK."""
 import security
+from summary_units import supported_quantities
 import json
 import os
 import re
@@ -144,6 +145,9 @@ Hard limit: {budget} words, including the introduction. End with a complete sent
                     script = (response.text or '').strip()
                     if script:
                         script = limit_words(script, budget)
+                        if not supported_quantities(title + "\n" + text, script):
+                            diagnostic.reason = "numeric_unit_rejected"
+                            raise RuntimeError("Summary contains an unsupported numeric unit or amount")
                         verify_script(client, types, (errors.APIError, TimeoutException, TransportError),
                                       model, text, script, diagnostic)
                         diagnostic.log('completed')
