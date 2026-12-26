@@ -139,7 +139,7 @@ class SummaryRecoveryTests(unittest.TestCase):
         class GenerateContentConfig:
             def __init__(self, **kwargs):
                 self.__dict__.update(kwargs)
-        genai.Client = lambda: types.SimpleNamespace(models=types.SimpleNamespace(generate_content=dispatch))
+        genai.Client = lambda **kwargs: types.SimpleNamespace(models=types.SimpleNamespace(generate_content=dispatch))
         genai.errors = types.SimpleNamespace(APIError=APIError)
         genai.types = types.SimpleNamespace(GenerateContentConfig=GenerateContentConfig)
         google.genai = genai

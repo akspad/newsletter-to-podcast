@@ -1,5 +1,7 @@
 """Build a personal RSS podcast from explicitly configured newsletter sources."""
 import security
+import deadline
+import time
 from itertools import islice
 import argparse
 import hashlib
@@ -94,6 +96,21 @@ def eligible(pub, post, since, seen, settings):
 
 
 def make_episode(sub, pub, post, now, state, settings):
+    try:
+        with deadline.guard():
+            episodes = _build_episode(sub, pub, post, now, settings)
+    except deadline.Expired:
+        # An interrupt may arrive after assembly but before the guard disarms.
+        # Keep verified speech checkpoints, never publish partially built files.
+        key = post_key(pub, post)
+        for incomplete in (settings.site / "episodes").glob(f"{key}*.mp3"):
+            incomplete.unlink(missing_ok=True)
+        raise
+    state["episodes"].extend(episodes)  # Commit only after the deadline guard exits.
+    print(f"Created {len(episodes)} audio file(s)." + (f" {security.log_field(pub['name'])}: {security.log_field(post['title'])}" if settings.verbose else ""))
+
+
+def _build_episode(sub, pub, post, now, settings):
     set_episode_stage('extract')
     set_extraction_step('load_article', source_kind='feed' if pub.get('rss') else 'page' if pub.get('page') else 'substack')
     full, text = sub.post_text(pub, post)
@@ -157,9 +174,8 @@ def make_episode(sub, pub, post, now, state, settings):
                 "bytes": part.stat().st_size,
                 "duration": tts.duration(part),
             })
-        state["episodes"].extend(episodes)  # commit only after every part is ready
-        print(f"Created {len(episodes)} audio file(s)." + (f" {security.log_field(pub['name'])}: {security.log_field(post['title'])}" if settings.verbose else ""))
-    except Exception:
+        return episodes
+    except (Exception, deadline.Expired):
         for incomplete in path.parent.glob(f"{key}*.mp3"):
             incomplete.unlink(missing_ok=True)
         raise
@@ -217,7 +233,7 @@ def bounded_retries(retries):
 
 
 def run(settings, publications, sub):
-    with security.run_budget():
+    with security.run_budget(), deadline.run_limit():
         return _run(settings, publications, sub)
 
 
@@ -268,53 +284,69 @@ def _run(settings, publications, sub):
                 empty_attempts[key] = retry['empty_feed_attempts']
     previous_retries = set(candidates)
     source_failed = False
+    time_exhausted = False
+    unavailable_before_deadline = False
     sources_available = 0
     for index, pub in enumerate(publications, 1):
+        started = time.monotonic()
+        print(f"source_scan event=start source={index}", flush=True)
         try:
-            posts = []
-            discovered = sub.recent_posts(pub)
-            complete = getattr(discovered, 'complete', True)
-            if not complete:
-                source_failed = True
-                print(f"Source {index} scan incomplete; keeping its catch-up window open for retry.", file=sys.stderr)
-            for post in islice(discovered, security.MAX_SOURCE_ENTRIES):
-                try:
-                    entry = bounded_post(post)
-                    if 'post_date' not in entry:
-                        raise ValueError("Article publication date is missing")
-                    posts.append(entry)
-                except (ValueError, TypeError, KeyError):
-                    print("An article entry exceeded its limits or had invalid metadata; skipping it.", file=sys.stderr)
-            refresh_descriptions(sub, pub, posts, state)
-            for post in posts:
-                key = post_key(pub, post)
-                # Feed discovery counts words after the same cleanup used for narration.
-                if key in candidates:
-                    if pub.get('rss') and key in previous_retries and post.get('wordcount'):
-                        if eligible(pub, post, None, seen, settings):
-                            candidates[key] = (pub, post)
-                        else:
-                            del candidates[key]
-                    continue  # An empty update cannot displace a readable saved copy.
-                waiting_for_text = pub.get('rss') and key in exhausted
-                if waiting_for_text and not post.get('wordcount'):
-                    continue
-                if not eligible(pub, post, None if waiting_for_text else since, seen, settings):
-                    continue
-                if len(candidates) >= security.MAX_CANDIDATES:
-                    overflow = True
-                    continue  # Later entries may still refresh work already in the queue.
-                candidates[key] = (pub, post)
-            if complete or posts:
-                sources_available += 1
+            with deadline.guard():
+                posts = []
+                discovered = sub.recent_posts(pub)
+                complete = getattr(discovered, 'complete', True)
+                if not complete:
+                    source_failed = unavailable_before_deadline = True
+                    print(f"Source {index} scan incomplete; keeping its catch-up window open for retry.", file=sys.stderr)
+                for post in islice(discovered, security.MAX_SOURCE_ENTRIES):
+                    try:
+                        entry = bounded_post(post)
+                        if 'post_date' not in entry:
+                            raise ValueError("Article publication date is missing")
+                        posts.append(entry)
+                    except (ValueError, TypeError, KeyError):
+                        print("An article entry exceeded its limits or had invalid metadata; skipping it.", file=sys.stderr)
+                refresh_descriptions(sub, pub, posts, state)
+                for post in posts:
+                    key = post_key(pub, post)
+                    # Feed discovery counts words after the same cleanup used for narration.
+                    if key in candidates:
+                        if pub.get('rss') and key in previous_retries and post.get('wordcount'):
+                            if eligible(pub, post, None, seen, settings):
+                                candidates[key] = (pub, post)
+                            else:
+                                del candidates[key]
+                        continue  # An empty update cannot displace a readable saved copy.
+                    waiting_for_text = pub.get('rss') and key in exhausted
+                    if waiting_for_text and not post.get('wordcount'):
+                        continue
+                    if not eligible(pub, post, None if waiting_for_text else since, seen, settings):
+                        continue
+                    if len(candidates) >= security.MAX_CANDIDATES:
+                        overflow = True
+                        continue  # Later entries may still refresh work already in the queue.
+                    candidates[key] = (pub, post)
+                if complete or posts:
+                    sources_available += 1
+        except deadline.Expired:
+            source_failed = time_exhausted = True
+            print(f"source_scan event=deadline source={index}", file=sys.stderr, flush=True)
+            break
         except Exception as error:
-            source_failed = True
+            source_failed = unavailable_before_deadline = True
             print(f"Source {index} unavailable ({source_failure_fields(error)}); will retry.",
                   file=sys.stderr, flush=True)
+        finally:
+            print(f"source_scan event=end source={index} elapsed_seconds={time.monotonic() - started:.1f}", flush=True)
     source_failed = source_failed or overflow
-    if source_failed and not sources_available:
-        print("All sources unavailable. Existing feed, audio and processing state were left unchanged; "
-              "retry when source access is restored.", file=sys.stderr)
+    if source_failed and not sources_available and not (
+            time_exhausted and not unavailable_before_deadline and (settings.site / "feed.xml").exists()):
+        if time_exhausted:
+            print("Generation deadline reached before any source completed; retained output left unchanged.",
+                  file=sys.stderr, flush=True)
+        else:
+            print("All sources unavailable. Existing feed, audio and processing state were left unchanged; "
+                  "retry when source access is restored.", file=sys.stderr)
         return 1
     print(f"Found {len(candidates)} article(s) to process from {len(publications)} source(s).")
     state["retry"] = []
@@ -323,7 +355,12 @@ def _run(settings, publications, sub):
     completed = []
     report = GenerationReport()
     ordered = list(candidates.values())
+    next_index = 0
     for pub, post in ordered[:settings.max_episodes]:
+        if time_exhausted or deadline.remaining() == 0:
+            time_exhausted = True
+            break
+        next_index += 1
         key = post_key(pub, post)
         report.attempted_articles += 1
         before = len(state["episodes"])
@@ -335,6 +372,13 @@ def _run(settings, publications, sub):
                 exhausted.discard(key)
                 seen.add(key)
                 completed.append(key)
+            except deadline.Expired:
+                time_exhausted = True
+                report.deferred_articles += 1
+                state["retry"].append({"pub": pub, "post": post})
+                print("Generation deadline reached during article processing; article deferred.",
+                      file=sys.stderr, flush=True)
+                break
             except security.BudgetExceeded:
                 report.skipped_articles += 1
                 print("Article exceeds a security limit; skipped without queuing its payload.", file=sys.stderr)
@@ -358,8 +402,14 @@ def _run(settings, publications, sub):
                 # Fixed codes only: messages, names and provider identifiers can reveal private data.
                 print(f"Episode failed ({diagnostic.fields(error)}); queued for retry.", file=sys.stderr)
                 failed_retries.append({"pub": pub, "post": post})
-    state["retry"].extend({"pub": pub, "post": post} for pub, post in ordered[settings.max_episodes:])
-    report.deferred_articles += len(ordered[settings.max_episodes:])
+    state["retry"].extend({"pub": pub, "post": post} for pub, post in ordered[next_index:])
+    report.deferred_articles += len(ordered[next_index:])
+    if time_exhausted:
+        # Unscanned sources and queue overflow must be rediscoverable, and the
+        # scheduling window should stay eligible for a follow-up.
+        source_failed = True
+        report.deadline_reached = 1
+        print("Generation deadline reached; saving completed output and queued work.", flush=True)
     # Preserve saved work and newly failed payloads when selecting a bounded
     # queue, then move attempted failures behind work still awaiting a turn.
     pending = failed_retries + state["retry"]
@@ -397,6 +447,8 @@ def _run(settings, publications, sub):
         state["catchup_since"] = since.isoformat()
     if os.environ.get("GITHUB_EVENT_NAME") == "schedule" and not source_failed:
         state["last_scheduled_run"] = now.isoformat()
+    print("generation_finalize event=start", flush=True)
+    finalized_at = time.monotonic()
     title = os.environ.get("FEED_TITLE") or state.get("feed_title") or "Newsletter Podcast"
     feed.write(settings.site / "feed.xml", feed.build(settings.site_url, retained, title))
     for path in expired:
@@ -407,6 +459,7 @@ def _run(settings, publications, sub):
     print(f"Feed ready: {len(retained)} audio file(s), {len(state['retry'])} article(s) waiting for retry.")
     report.queued_articles = len(state["retry"])
     report.emit()
+    print(f"generation_finalize event=end elapsed_seconds={time.monotonic() - finalized_at:.1f}", flush=True)
     return 0
 
 

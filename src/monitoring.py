@@ -8,6 +8,7 @@ from pathlib import Path
 import subprocess
 import re
 import sys
+import time
 import uuid
 
 
@@ -150,6 +151,14 @@ class EpisodeDiagnostic:
     summary: SummaryDiagnostic | None = None
     extraction_step: str = 'load_article'
     extraction_source: str = 'unknown'
+    stage_started: float | None = None
+
+    def end_stage(self):
+        if self.stage_started is not None:
+            stage = self.stage if type(self.stage) is str and self.stage in EPISODE_STAGES else 'unknown'
+            print(f'episode_stage event=end stage={stage} elapsed_seconds={time.monotonic() - self.stage_started:.1f}',
+                  flush=True)
+            self.stage_started = None
 
     def fields(self, error):
         stage = self.stage if type(self.stage) is str and self.stage in EPISODE_STAGES else 'unknown'
@@ -181,13 +190,17 @@ def episode_attempt():
     try:
         yield diagnostic
     finally:
+        diagnostic.end_stage()
         _episode_diagnostic.reset(token)
 
 
 def set_episode_stage(stage):
     diagnostic = _episode_diagnostic.get()
     if diagnostic is not None:
+        diagnostic.end_stage()
         diagnostic.stage = stage if type(stage) is str and stage in EPISODE_STAGES else 'unknown'
+        diagnostic.stage_started = time.monotonic()
+        print(f'episode_stage event=start stage={diagnostic.stage}', flush=True)
 
 
 def set_extraction_step(step, *, source_kind=None):
@@ -209,6 +222,7 @@ class GenerationReport:
     deferred_articles: int = 0
     skipped_articles: int = 0
     queued_articles: int = 0
+    deadline_reached: int = 0
 
     def emit(self):
         values = {field.name: getattr(self, field.name) for field in fields(self)}
@@ -224,5 +238,7 @@ class GenerationReport:
                 target.write("## Episode generation\n\n| Result | Articles/files |\n| --- | --- |\n")
                 for name, value in values.items():
                     target.write(f"| {name.replace('_', ' ').capitalize()} | {value} |\n")
+                if self.deadline_reached:
+                    target.write("\nGeneration reached its deadline; completed output is saved and unfinished work is deferred.\n")
                 if self.failed_articles:
                     target.write("\nUnrecovered generation errors will fail the final health check after output is saved/published.\n")

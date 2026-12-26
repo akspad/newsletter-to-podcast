@@ -54,7 +54,7 @@ def provider(results, reviews=None):
         if isinstance(result, Exception):
             raise result
         return result
-    genai.Client = lambda: types.SimpleNamespace(models=types.SimpleNamespace(generate_content=generate))
+    genai.Client = lambda **kwargs: types.SimpleNamespace(models=types.SimpleNamespace(generate_content=generate))
     genai.errors = types.SimpleNamespace(APIError=APIError)
     genai.types = types.SimpleNamespace(GenerateContentConfig=lambda **kw: types.SimpleNamespace(**kw))
     google.genai = genai

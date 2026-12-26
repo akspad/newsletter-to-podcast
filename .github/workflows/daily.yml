@@ -5,6 +5,7 @@ on:
     branches: [main]
     paths:
       - src/tts.py
+      - src/deadline.py
   schedule:
     # Hourly checks; RUNS_PER_DAY controls podcast generation without editing cron.
     # The encrypted state allows one completed run per window, with retries after source outages.
@@ -49,6 +50,7 @@ jobs:
       deferred_articles: ${{ steps.generation.outputs.deferred_articles }}
       skipped_articles: ${{ steps.generation.outputs.skipped_articles }}
       queued_articles: ${{ steps.generation.outputs.queued_articles }}
+      deadline_reached: ${{ steps.generation.outputs.deadline_reached }}
     env:
       PUBLISH_TO_PAGES: ${{ vars.PUBLISH_TO_PAGES }}
       REPOSITORY_PRIVATE: ${{ github.event.repository.private }}
@@ -68,6 +70,8 @@ jobs:
       SITE_URL: ${{ vars.SITE_URL || format('https://{0}.github.io/{1}', github.repository_owner, github.event.repository.name) }}
       VERBOSE: "false"
     steps:
+      - name: Reserve time for saving and publication
+        run: echo "PODCAST_DEADLINE_EPOCH=$(($(date +%s) + 3600))" >> "$GITHUB_ENV"
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
@@ -151,7 +155,7 @@ jobs:
           SUBSTACK_AUTH_HOSTS: ${{ secrets.SUBSTACK_AUTH_HOSTS }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           STATE_ENCRYPTION_KEY: ${{ secrets.STATE_ENCRYPTION_KEY }}
-        run: python src/main.py
+        run: python -u src/main.py
       - name: Save encrypted speech checkpoints even after generation failure
         if: always() && steps.generation.outcome != 'skipped' && steps.cadence.outputs.due == 'true' && vars.PUBLISH_TO_PAGES == 'true'
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
@@ -365,6 +369,7 @@ jobs:
           DEFERRED_ARTICLES: ${{ needs.build.outputs.deferred_articles }}
           SKIPPED_ARTICLES: ${{ needs.build.outputs.skipped_articles }}
           QUEUED_ARTICLES: ${{ needs.build.outputs.queued_articles }}
+          DEADLINE_REACHED: ${{ needs.build.outputs.deadline_reached }}
         run: |
           python3 -I - <<'PYHEALTH'
           import os, re, sys
@@ -379,13 +384,15 @@ jobs:
           if os.environ['BUILD_RESULT'] != 'success':
               fail('Podcast build did not complete successfully; review the failed build step.')
           names = ('ATTEMPTED_ARTICLES', 'CREATED_ARTICLES', 'CREATED_AUDIO_FILES', 'FAILED_ARTICLES',
-                   'DEFERRED_ARTICLES', 'SKIPPED_ARTICLES', 'QUEUED_ARTICLES')
+                   'DEFERRED_ARTICLES', 'SKIPPED_ARTICLES', 'QUEUED_ARTICLES', 'DEADLINE_REACHED')
           counts = {}
           for name in names:
               value = os.environ.get(name, '')
               if not re.fullmatch(r'[0-9]{1,6}', value):
                   fail('Generation health report is missing or invalid; review the build job.')
               counts[name] = int(value)
+          if counts['DEADLINE_REACHED'] not in (0, 1):
+              fail('Generation deadline flag is invalid; review the build job.')
           summary = os.environ.get('GITHUB_STEP_SUMMARY')
           if summary:
               with Path(summary).open('a', encoding='utf-8') as target:
@@ -400,5 +407,7 @@ jobs:
               fail(f"Episode generation failed for {counts['FAILED_ARTICLES']} article(s); "
                    f"{counts['CREATED_AUDIO_FILES']} new audio file(s) saved/published and "
                    f"{counts['QUEUED_ARTICLES']} article(s) waiting for retry.")
+          if counts['DEADLINE_REACHED']:
+              print('Generation stopped at its deadline; completed output saved and unfinished work deferred.')
           print('Generation healthy: no unrecovered episode failures.')
           PYHEALTH

@@ -202,7 +202,7 @@ class PrivacyAndSelectionTests(unittest.TestCase):
             if kwargs['config'].system_instruction == summarize.REVIEW_INSTRUCTION:
                 return types.SimpleNamespace(text="PASS")
             return types.SimpleNamespace(text="One complete sentence. More words that should be clipped.")
-        genai.Client = lambda: types.SimpleNamespace(models=types.SimpleNamespace(generate_content=generate_content))
+        genai.Client = lambda **kwargs: types.SimpleNamespace(models=types.SimpleNamespace(generate_content=generate_content))
         genai.errors = types.SimpleNamespace(APIError=APIError)
         genai.types = types.SimpleNamespace(GenerateContentConfig=GenerateContentConfig)
         google.genai = genai
