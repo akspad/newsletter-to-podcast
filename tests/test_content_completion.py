@@ -87,6 +87,10 @@ class ListingBodyTests(unittest.TestCase):
 
 
 class SummaryCompletionTests(unittest.TestCase):
+    def setUp(self):
+        from summary_budget_fixture import approved_summary_budget
+        self.enterContext(approved_summary_budget())
+
     def response(self, text, reason):
         return gt.GenerateContentResponse(candidates=[gt.Candidate(
             finish_reason=reason, content=gt.Content(parts=[gt.Part(text=text)]))])
@@ -167,3 +171,4 @@ class SummaryCompletionTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
