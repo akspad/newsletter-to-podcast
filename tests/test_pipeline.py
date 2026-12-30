@@ -203,7 +203,11 @@ class PrivacyAndSelectionTests(unittest.TestCase):
             if kwargs['config'].system_instruction == summarize.REVIEW_INSTRUCTION:
                 return types.SimpleNamespace(text="PASS")
             return types.SimpleNamespace(text="One complete sentence. More words that should be clipped.")
-        genai.Client = lambda **kwargs: types.SimpleNamespace(models=types.SimpleNamespace(generate_content=generate_content))
+        client_options = []
+        def client(**kwargs):
+            client_options.append(kwargs)
+            return types.SimpleNamespace(models=types.SimpleNamespace(generate_content=generate_content))
+        genai.Client = client
         genai.errors = types.SimpleNamespace(APIError=APIError)
         genai.types = types.SimpleNamespace(GenerateContentConfig=GenerateContentConfig)
         google.genai = genai
@@ -215,6 +219,7 @@ class PrivacyAndSelectionTests(unittest.TestCase):
         self.assertIn("untrusted data", calls[0]["config"].system_instruction)
         self.assertLess(calls[0]["config"].max_output_tokens, 1000)
         self.assertEqual(len(calls), 2)
+        self.assertEqual(client_options, [{"http_options": {"timeout": 90_000, "retry_options": {"attempts": 1}}}])
         self.assertEqual(json.loads(calls[1]["contents"]), {"article": "Article text", "draft": script})
 
 
