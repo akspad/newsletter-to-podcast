@@ -15,6 +15,11 @@ on:
 permissions:
   contents: read
 
+# Cancel superseded optional checks for the same branch or pull request.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
 jobs:
   browser:
     runs-on: ubuntu-latest
@@ -91,4 +96,5 @@ jobs:
           name: listening-page-screenshots
           path: browser-results/
           retention-days: 7
+
 

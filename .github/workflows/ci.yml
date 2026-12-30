@@ -9,6 +9,11 @@ on:
 permissions:
   contents: read
 
+# Cancel superseded optional checks for the same branch or pull request.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
 jobs:
   test:
     runs-on: ubuntu-latest
@@ -45,3 +50,4 @@ jobs:
       - run: python -m unittest discover -s tests -v
       - name: Check dependency imports
         run: python -c "import google.genai, edge_tts, curl_cffi, bs4, cryptography.fernet"
+
