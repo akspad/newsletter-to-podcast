@@ -16,6 +16,7 @@ from pathlib import Path
 import feed
 import checkpoints
 import summarize
+import summary_budget
 import storage
 import tts
 import website
@@ -382,6 +383,10 @@ def _run(settings, publications, sub):
             except security.BudgetExceeded:
                 report.skipped_articles += 1
                 print("Article exceeds a security limit; skipped without queuing its payload.", file=sys.stderr)
+            except summary_budget.SummaryPaused:
+                report.deferred_articles += 1
+                print("Optional summary cost admission is paused; article deferred. Existing feed remains available.", file=sys.stderr)
+                state["retry"].append({"pub": pub, "post": post})
             except security.RunBudgetExceeded:
                 report.deferred_articles += 1
                 print("Run work budget exhausted; article deferred for a later run.", file=sys.stderr)
@@ -484,8 +489,11 @@ def main():
             raise ValueError("Legacy state.json is inside SITE_DIR. Move it outside the served directory before running")
         sub = Substack(os.environ.get("SUBSTACK_SID", ""))
         publications = sub.publications()
-        if any(episode_mode(pub, settings) == "summary" for pub in publications) and not os.environ.get("GEMINI_API_KEY"):
+        summaries = any(episode_mode(pub, settings) == "summary" for pub in publications)
+        if summaries and summary_budget.configured() and not os.environ.get("GEMINI_API_KEY"):
             raise ValueError("Summary mode needs GEMINI_API_KEY; full mode does not")
+        if summaries and not summary_budget.configured():
+            print("Optional summaries are paused pending verified project, prices and monthly cost admission.")
         if not shutil.which("ffmpeg") or not shutil.which("ffprobe"):
             raise ValueError("Install ffmpeg (including ffprobe) first")
         if args.check:
@@ -494,7 +502,7 @@ def main():
         required = ["curl_cffi", "bs4", "edge_tts"]
         if os.environ.get("PUBLISH_TO_PAGES") == "true" or (settings.site / storage.PUBLIC_STATE).exists():
             required.append("cryptography")
-        if any(episode_mode(pub, settings) == "summary" for pub in publications):
+        if summaries and summary_budget.configured():
             required.append("google.genai")
         for module in required:
             try:
@@ -515,3 +523,4 @@ def main():
 
 if __name__ == "__main__":
     sys.exit(main())
+

@@ -18,6 +18,7 @@ import main
 import monitoring
 import summarize
 import security
+from summary_budget_fixture import approved_summary_budget
 
 PRIVATE = 'PRIVATE ARTICLE https://private.example/signed?token=SECRET ::error::injected'
 
@@ -58,7 +59,7 @@ def provider(results, reviews=None):
     genai.errors = types.SimpleNamespace(APIError=APIError)
     genai.types = types.SimpleNamespace(GenerateContentConfig=lambda **kw: types.SimpleNamespace(**kw))
     google.genai = genai
-    with patch.dict(sys.modules, {'google': google, 'google.genai': genai}), \
+    with approved_summary_budget(), patch.dict(sys.modules, {'google': google, 'google.genai': genai}), \
             patch.dict(os.environ, {'SUMMARY_MODEL': PRIVATE}, clear=True), \
             patch('summarize.time.sleep') as pause:
         yield calls, pause
@@ -322,3 +323,4 @@ class SummaryDiagnosticsTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+

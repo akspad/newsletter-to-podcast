@@ -126,6 +126,10 @@ class QuotedAudioPathTests(unittest.TestCase):
 
 
 class SummaryRecoveryTests(unittest.TestCase):
+    def setUp(self):
+        from summary_budget_fixture import approved_summary_budget
+        self.enterContext(approved_summary_budget())
+
     def provider(self, generate):
         def dispatch(**kwargs):
             if kwargs['config'].system_instruction == summarize.REVIEW_INSTRUCTION:
@@ -249,3 +253,4 @@ class SummaryRecoveryTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+

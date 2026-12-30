@@ -90,8 +90,9 @@ class ConfigurationTests(unittest.TestCase):
                 patch("main.shutil.which", return_value="/usr/bin/ffmpeg"), contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(main.main(), 0)
 
-    def test_summary_check_requires_key(self):
-        with patch.dict(os.environ, {"PUBLICATIONS": "https://example.com Example"}, clear=True), \
+    def test_enabled_summary_check_requires_key(self):
+        from summary_budget_fixture import approved_summary_budget
+        with approved_summary_budget(), patch.dict(os.environ, {"PUBLICATIONS": "https://example.com Example"}, clear=True), \
                 patch.object(sys, "argv", ["main", "--check"]), contextlib.redirect_stderr(io.StringIO()) as errors:
             self.assertEqual(main.main(), 2)
             self.assertIn("GEMINI_API_KEY", errors.getvalue())
@@ -206,7 +207,8 @@ class PrivacyAndSelectionTests(unittest.TestCase):
         genai.errors = types.SimpleNamespace(APIError=APIError)
         genai.types = types.SimpleNamespace(GenerateContentConfig=GenerateContentConfig)
         google.genai = genai
-        with patch.dict(sys.modules, {"google": google, "google.genai": genai}), patch.dict(os.environ, {}, clear=True):
+        from summary_budget_fixture import approved_summary_budget
+        with approved_summary_budget(), patch.dict(sys.modules, {"google": google, "google.genai": genai}), patch.dict(os.environ, {}, clear=True):
             script = summarize.write_script("Example", "Author", "Title", "Article text", max_seconds=120, max_words=5)
         self.assertEqual(script, "One complete sentence.")
         self.assertIn("Hard limit: 5 words", calls[0]["config"].system_instruction)
@@ -469,3 +471,4 @@ class AdapterTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+

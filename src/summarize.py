@@ -1,5 +1,6 @@
 """Generate a bounded spoken summary; full narration does not import this SDK."""
 import security
+import summary_budget
 from summary_units import supported_quantities
 import json
 import os
@@ -61,7 +62,7 @@ def verify_script(client, types, provider_errors, model, text, script, diagnosti
     diagnostic.log('review')
     security.charge("model_tokens", prompt_bytes + config.max_output_tokens)
     try:
-        result = client.models.generate_content(model=model, contents=prompt, config=config)
+        result = summary_budget.generate(client, model=model, contents=prompt, config=config)
         # A partial or blocked reply is not an approval, even if it contains PASS.
         if blocked_response(result) or any(
             label(getattr(candidate, 'finish_reason', None)) not in ('', 'STOP')
@@ -91,6 +92,7 @@ def write_script(pub_name, author, title, text, max_seconds=600, max_words=700, 
 
 def _write_script(pub_name, author, title, text, max_seconds, max_words, preview, diagnostic):
     security.check_text(text, security.MAX_MODEL_INPUT_BYTES)
+    summary_budget.require_ready()
     from google import genai
     from google.genai import errors, types
     from httpx import TimeoutException, TransportError
@@ -120,7 +122,7 @@ Hard limit: {budget} words, including the introduction. End with a complete sent
             retry_event = 'retry' if attempt < 2 or slot < len(models) else 'exhausted'
             try:
                 security.charge("model_tokens", len(prompt.encode("utf-8")) + config.max_output_tokens)
-                response = client.models.generate_content(model=model, contents=prompt, config=config)
+                response = summary_budget.generate(client, model=model, contents=prompt, config=config)
             except errors.APIError as error:
                 status = error.code if type(error.code) is int and 100 <= error.code <= 599 else None
                 diagnostic.http_status = status
@@ -157,4 +159,5 @@ Hard limit: {budget} words, including the introduction. End with a complete sent
                     diagnostic.log(retry_event)
             time.sleep(min(20 * (attempt + 1), 60))
     raise RuntimeError("Summary service returned no script")
+
 

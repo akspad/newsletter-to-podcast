@@ -4,6 +4,8 @@ Turn newsletters and blogs into an RSS podcast **for free**, then listen in your
 
 Full article narration uses Edge TTS, with **no API key or paid TTS subscription required**. Optional spoken summaries can use [Gemini's free tier](https://ai.google.dev/gemini-api/docs/pricing), subject to eligible models and quotas.
 
+**Optional Gemini generation is currently paused pending verified cost admission.** Existing feeds, the offline sample, previews and explicitly selected full narration remain available. A configured API key alone does not enable new summary calls.
+
 Choose **spoken summaries** or **full article narration**. Set a maximum episode length; long full articles become multiple parts rather than losing the rest of the article.
 
 **[Try the article-to-audio demo](https://akspad.github.io/newsletter-to-podcast/)** · [Run the interactive demo](#run-the-interactive-demo) · [Offline sample](#quick-start-hear-a-sample-in-under-a-minute)
@@ -163,11 +165,11 @@ python -m http.server 8000 --bind 127.0.0.1 --directory site
 
 Open `http://localhost:8000/feed.xml` to inspect your personal feed. The root page shows the project demo, without your personal episode list. To listen on another device, host the contents of `site/` at a URL your podcast app can reach and set `SITE_URL` to that address before generating it. Choose authenticated hosting if the content should be private; the local HTTP preview has no access controls.
 
-Full narration uses Edge TTS and needs internet access, but does not require Gemini. Summary mode needs a Gemini API key.
+Full narration uses Edge TTS and needs internet access, but does not require Gemini. Live summary mode needs both a Gemini API key and reviewed monthly cost admission.
 
 ## Spoken summaries
 
-Create a key at [Google AI Studio](https://aistudio.google.com/) and put it in your ignored `.env`:
+Summary mode is currently deferred before initializing the provider SDK. The existing source/model settings and key, if any, are preserved; no new billing or key setup is required to keep listening to saved content. After the project, pricing and durable accounting described below are reviewed, the existing configuration format remains:
 
 ```dotenv
 GEMINI_API_KEY=your-key
@@ -176,6 +178,16 @@ MAX_EPISODE_MINUTES=5
 ```
 
 The script budgets roughly 130 spoken words per minute, up to `MAX_SCRIPT_WORDS`. The final audio is capped to the configured duration. If a voice is unusually slow, the hard cap can cut the ending; reduce `MAX_SCRIPT_WORDS` to leave more headroom.
+
+### Monthly Gemini admission
+
+`src/summary_budget.py` defaults to closed. No production accounting adapter or prices are installed, and environment flags cannot bypass that state. Paused summaries stay in the existing bounded retry queue; they are not silently converted into full readings or source excerpts. The retained feed, already generated audio, offline demo, free previews and explicitly configured full-narration path keep their existing behavior.
+
+A future reviewed adapter must verify which project the runtime key belongs to, exact pricing for each requested model, every billable unit's worst-case bound, and complete current-month spend plus pending/ambiguous commitments across that project. Quotes older than 24 hours, unknown rates, incomplete coverage, unknown project mapping and mismatched currency/month are rejected. A claim that a project is free needs explicit verified zero-cost coverage; an unrelated free project is insufficient.
+
+Before **each** generation, retry, fallback-model call and fidelity-review request, the adapter must atomically reserve the full quoted charge in durable storage under the **$4/month application cutoff**. The caller checks the returned project, model, price revision, reservation identity and post-reservation total. At or above $4, or when the next reservation would exceed it, no new request is dispatched. Lost acknowledgments, provider failures and timeouts retain reservations for reconciliation; a process restart or month boundary must not erase ambiguous work. Per-run memory counters and best-effort GitHub caches cannot provide that monthly guarantee.
+
+This is an application admission contract, not proof of an installed Google $5 project cap or an all-in invoice ceiling. Direct API use elsewhere and existing obligations remain outside it. No model was changed, paid plan activated, key read, or paid request made to implement or test the gate. Reopening summary generation requires the verified accounting adapter and separate account settings; synthetic test prices must never become production rates.
 
 Summary mode first checks explicit recognized technical number-and-unit claims against the available source and title, with compatible unit conversions and limited explicit rounding. Unsupported claims queue with `numeric_unit_rejected` before review, audio, or show notes. The check is deliberately bounded to recognized power, energy, apparent power, frequency, data, data rate, distance, mass and latency units; it does not verify entity association, arbitrary calculations, currencies, calendar durations, or all numeric forms. The final, trimmed script also undergoes a second bounded model review against the available source before generating audio or show notes. If the review rejects the draft or cannot confirm it, the article is queued instead of published. This is a safeguard, not a guarantee of factual accuracy. Full narration does not use either summary model call. Changing modes affects new articles; already completed articles are not regenerated.
 
@@ -249,14 +261,14 @@ Before narration, invisible word-breaking artifacts (zero-width spaces, word joi
 Actions generates the feed; your hosting choice determines who can access it. For personal listening, use a private repository and [private hosting](#keep-your-personal-feed-private). A public source repository can keep configuration in secrets, but the supplied workflow requires public Pages publishing in that case. In Settings → Secrets and variables → Actions:
 
 1. Add a `PUBLICATIONS` secret containing your source list.
-2. Add `GEMINI_API_KEY` if any source uses summaries; optionally add `SUBSTACK_SID` and `SUBSTACK_AUTH_HOSTS`.
+2. Retain `GEMINI_API_KEY` if already configured. New summary calls remain paused until monthly cost admission is reviewed; a key alone cannot enable them. Optionally add `SUBSTACK_SID` and `SUBSTACK_AUTH_HOSTS` for authorized source access.
 3. For Pages publishing, generate a state key and save it as a `STATE_ENCRYPTION_KEY` secret:
 
    ```sh
    python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
    ```
 
-4. Add repository variables for any non-sensitive configuration you want to override. Keep personal per-source modes and title filters in the `PUBLICATIONS` secret. `EPISODE_MODE` defaults to `summary`; this is the recommended mode for public feeds and requires `GEMINI_API_KEY`. A per-source `full` option overrides it, so review your source list too.
+4. Add repository variables for any non-sensitive configuration you want to override. Keep personal per-source modes and title filters in the `PUBLICATIONS` secret. `EPISODE_MODE` defaults to `summary`; it retains articles for a later run while Gemini admission is paused. A per-source `full` option overrides it, so review your source list and publication rights before changing modes.
 5. Set `ENABLE_AUTOMATION=true` for scheduled runs. Leave `PUBLISH_TO_PAGES` unset or `false` in a private repository for personal listening. Set it to `true` only after reviewing the [public publishing warning](#optional-public-github-pages-feed). Keep `KEEP_EPISODES=0` to retain every existing and new episode.
 6. Optionally set the **repository variable** `RUNS_PER_DAY`. Its default is `4`; use `2` for two runs a day, `6` for six, or another integer from `1` through `24`.
 
@@ -353,7 +365,7 @@ Episode-generation failures stay in the bounded retry queue, and the build can s
 
 ## Limits and costs
 
-Full narration can run locally without paid API calls. Optional summaries can use Gemini's free tier with an eligible model and available quota. Paid API plans and hosting usage can incur charges.
+Full narration can run locally without paid API calls. Optional summaries are paused until their actual project's costs can be verified and reserved. A verified free tier still depends on eligible models and available quota. Paid API plans and hosting usage can incur charges.
 
 - Gemini usage depends on your account, model, quotas and data-use terms. Review them before sending private or paid article text.
 - Edge TTS uses an unofficial endpoint without a reliability guarantee. It may be throttled or change.
@@ -432,3 +444,4 @@ To regenerate the bundled sample, install the dependencies and ffmpeg, then run 
 Tests use synthetic content and mocked provider calls; audio tests use real ffmpeg and ffprobe. CI installs the provider SDKs and runs the same suite. See [CONTRIBUTING.md](CONTRIBUTING.md). The code is [MIT licensed](LICENSE); that license does not grant rights to third-party articles or generated readings of them.
 
 Built by [@akspad](https://x.com/akspad)
+
